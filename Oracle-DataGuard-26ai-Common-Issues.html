@@ -174,6 +174,7 @@ not part of the command.</p>
 </tr>
 </tbody>
 </table>
+<p>Error codes and fixes here follow the Oracle AI Database 26ai documentation; the How-To guide's <a href="Oracle-DataGuard-26ai-HowTo.html#oracle-documentation-26ai">Oracle documentation (26ai)</a> section lists the books.</p>
 <p>Show the first <code>ORA-</code> errors in an alert log since a given time:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ adrci exec=&quot;set home diag/rdbms/proddb/proddb; show alert -p \&quot;message_text like '%ORA-%' and originating_timestamp &gt; systimestamp - 1/24\&quot; -term&quot;
 </code></pre></div>
@@ -620,8 +621,8 @@ hour.)</p>
 <tr>
 <td><code>ORA-16714</code> / <code>ORA-16792</code>: property value is inconsistent with the member setting</td>
 <td>A broker-managed parameter was changed with <code>ALTER SYSTEM</code>.</td>
-<td><code>DGMGRL&gt; show database &lt;name&gt; InconsistentProperties;</code> then set the property back through <code>DGMGRL</code> (<code>edit database ... set property ...</code>).</td>
-<td><code>show configuration</code> is <code>SUCCESS</code>; <code>InconsistentProperties</code> lists nothing.</td>
+<td><code>DGMGRL&gt; show database proddb InconsistentLogXptProps;</code> (redo transport properties) and <code>DGMGRL&gt; validate database proddb_stby spfile;</code> (parameter differences) name it. Set the value back through <code>DGMGRL</code> (<code>edit database ... set property ...</code>). The older <code>InconsistentProperties</code> property isn't in the 26ai broker documentation.</td>
+<td><code>show configuration</code> is <code>SUCCESS</code>; <code>InconsistentLogXptProps</code> lists nothing.</td>
 </tr>
 <tr>
 <td><code>ORA-16809: multiple warnings detected</code> / <code>ORA-16810: multiple errors or warnings detected</code></td>
@@ -1157,12 +1158,19 @@ hour.)</p>
 </tr>
 </tbody>
 </table>
-<p class="note">Written by Ed Spotnitz. Copy code copies only the command text.</p>
+<p class="note">Written by Ed Spotnitz. Copy code copies only the command text, without the prompts.</p>
 </main><script>
+var PROMPT=/^\s*(host\$|root#|oracle\$|SQL>|DGMGRL>|RMAN>) ?/;
+function clean(t){
+  var dg=/(^|\n)\s*DGMGRL>/.test(t);
+  return t.replace(/\n$/,'').split('\n').filter(function(l){return !(dg&&/^\s+#\s/.test(l))}).map(function(l){
+    var isDg=/^\s*DGMGRL>/.test(l); l=l.replace(PROMPT,''); if(isDg)l=l.replace(/\s+#\s.*$/,''); return l.replace(/\s+$/,'');
+  }).join('\n');
+}
 document.querySelectorAll('.code').forEach(function(box){
   var btn=box.querySelector('.copy'), code=box.querySelector('code');
   btn.addEventListener('click',function(){
-    var text=code.innerText.replace(/\n$/,'');
+    var text=clean(code.innerText);
     function ok(){btn.textContent='Copied';btn.classList.add('done');setTimeout(function(){btn.textContent='Copy code';btn.classList.remove('done')},1500)}
     function fallback(){var t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.appendChild(t);t.select();try{document.execCommand('copy');ok()}catch(e){btn.textContent='Press Ctrl+C'}document.body.removeChild(t)}
     if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text).then(ok,fallback)}else{fallback()}

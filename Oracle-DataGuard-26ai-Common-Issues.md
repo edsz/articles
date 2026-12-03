@@ -1,0 +1,295 @@
+# Oracle Data Guard 26ai — Common Issues
+
+Symptom → cause → fix tables for the two-server lab built in the
+[How-To guide](Oracle-DataGuard-26ai-HowTo.md). Problems are grouped by the
+**stage where they first show up**, which matches the How-To sections. Every
+fix has a verification command and says **which server it runs on**.
+
+| Stage | How-To section |
+| --- | --- |
+| [A. KVM host and VMs](#a-kvm-host-and-vms) | 1–2 |
+| [B. Oracle software install](#b-oracle-software-install) | 3 |
+| [C. Creating the primary (DBCA)](#c-creating-the-primary-dbca) | 4 |
+| [D. Primary prep and Oracle Net](#d-primary-prep-and-oracle-net) | 5 |
+| [E. RMAN duplicate (building the standby)](#e-rman-duplicate-building-the-standby) | 6 |
+| [F. Data Guard broker](#f-data-guard-broker) | 7 |
+| [G. Redo transport and apply (day to day)](#g-redo-transport-and-apply-day-to-day) | 8 |
+| [H. Switchover, failover, reinstate, FSFO](#h-switchover-failover-reinstate-fsfo) | 9 |
+| [I. Snapshots and VM operations](#i-snapshots-and-vm-operations) | 2–9 |
+| [Error code index](#error-code-index) | — |
+
+Lab values used throughout: primary `proddb` on `prod.dg.lab`
+(192.168.200.11), standby `proddb_stby` on `prod2.dg.lab` (192.168.200.12),
+`ORACLE_HOME=/u01/app/oracle/product/26ai/dbhome_1`. If your environment
+differs, substitute your names first.
+
+Prompts show where a command runs: `host$` (KVM host), `root#` / `oracle$`
+(the named VM), `SQL>` (SQL*Plus as `SYSDBA`), `DGMGRL>` (broker, connected
+with `dgmgrl sys@<alias>`). In `DGMGRL>` lines, text after `#` is a note,
+not part of the command.
+
+---
+
+## How to troubleshoot
+
+1. **Get the exact error.** The full code and text (`ORA-16191`, not "a
+   transport error"), and the **stage**: what you were doing when it
+   appeared.
+2. **Find the first error in time order.** Data Guard errors cascade: one
+   password-file mismatch produces `ORA-16191` on the primary, `ORA-16857`
+   in the broker and a lag warning in `show configuration`. Only the first
+   one is the cause. Look in the logs below, oldest first, on **both**
+   servers.
+3. **Fix the cause, then verify** with the command given, on the server
+   given. Don't move on until the verification passes.
+
+### Where to look
+
+| Log | Path or command | Server |
+| --- | --- | --- |
+| Primary alert log | `$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log` | prod |
+| Standby alert log | `$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log` | prod2 |
+| Broker log | `drcproddb.log` / `drcproddb_stby.log` in the same `trace` directory | prod / prod2 |
+| Broker view of a member | `DGMGRL> show database <name>;` (lists that member's errors) | either |
+| Transport status | `select dest_id, status, error, gap_status from v$archive_dest_status where dest_id = 2;` | primary |
+| Apply status | `select name, role, action from v$dataguard_process;` and `v$dataguard_stats` | standby |
+| Listener log | `$ORACLE_BASE/diag/tnslsnr/<short hostname>/listener/trace/listener.log` | both |
+| RMAN duplicate log | `/home/oracle/dup_proddb_stby.log` | prod2 |
+| DBCA logs | `$ORACLE_BASE/cfgtoollogs/dbca/proddb/` | prod |
+| Installer logs | `/u01/app/oraInventory/logs/` | both |
+| VM / QEMU log | `/var/log/libvirt/qemu/<vm>.log` | host |
+
+Error codes and fixes here follow the Oracle AI Database 26ai documentation; the How-To guide's [Oracle documentation (26ai)](Oracle-DataGuard-26ai-HowTo.md#oracle-documentation-26ai) section lists the books.
+
+Show the first `ORA-` errors in an alert log since a given time:
+
+```bash
+oracle$ adrci exec="set home diag/rdbms/proddb/proddb; show alert -p \"message_text like '%ORA-%' and originating_timestamp > systimestamp - 1/24\" -term"
+```
+
+(Use `diag/rdbms/proddb_stby/proddb_stby` on prod2. `1/24` means the last
+hour.)
+
+---
+
+## A. KVM host and VMs
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `virt-install`: "Cannot access storage file ... Permission denied" | The ISO is in your home directory, which `qemu` can't read (permissions or SELinux label). | Move it to `/var/lib/libvirt/images/iso/` (How-To 2.2). | `host$ ls -lZ /var/lib/libvirt/images/iso/OL9.iso` shows a `virt_image_t` or `virt_content_t` label. |
+| `virt-install`: "network 'dglab' is not active" | The network was defined but not started, or not set to autostart after a host reboot. | `host$ sudo virsh net-start dglab` then `sudo virsh net-autostart dglab`. | `host$ sudo virsh net-list --all` shows `dglab active yes`. |
+| Installer drops to the interactive menu instead of running the kickstart | `inst.ks=file:/<name>` doesn't match the file name given to `--initrd-inject`. | Both must use the same basename (`ks-prod.cfg`). Run `virt-install` again. | The install runs without prompts. |
+| Kickstart error "Unable to allocate requested partition scheme" | The VM doesn't have four disks (`vda`–`vdd`), or a disk is smaller than the partitions need. | Check the four `--disk` lines (How-To 2.4). Delete the VM and its disks, then reinstall. | `host$ sudo virsh domblklist prod` lists `vda vdb vdc vdd`. |
+| Nothing shows on the console during the install | `--graphics none` without `console=ttyS0` in `--extra-args`. | Add `console=ttyS0,115200n8` to `--extra-args`. | `host$ sudo virsh console prod` shows the installer. |
+| `dnf` fails inside a VM; can't reach the internet | NAT not working: wrong gateway or nameserver, or IP forwarding / the firewall on the host. | The gateway and nameserver must both be `192.168.200.1` (kickstart `network` line). On the host, check `sysctl net.ipv4.ip_forward` is `1`. | `root# ping -c2 192.168.200.1` and `root# getent hosts yum.oracle.com` (both VMs). |
+| `hostname -f` returns `localhost` or the wrong name | The hostname wasn't set, or `/etc/hosts` maps it to 127.0.0.1. | `root# hostnamectl set-hostname prod.dg.lab` (or `prod2.dg.lab`). Keep only the 192.168.200.x lines for the lab hosts in `/etc/hosts`. | `root# hostname -f` and `getent hosts $(hostname -f)` return the 192.168.200.x address. |
+| Guests are very slow; host is swapping | Host RAM is overcommitted (two 32 GB guests need a 72 GB+ host). | Add host RAM, or reduce the VM memory **and** the SGA together. | `host$ free -g` shows free memory with both VMs running; `host$ vmstat 5` shows `si`/`so` near 0. |
+| `HugePages_Total` is lower than 8250 | Memory was already fragmented when `sysctl` ran. | Reboot the VM so the pages are reserved at boot. | `root# grep HugePages_Total /proc/meminfo` shows 8250 (that VM). |
+| `transparent_hugepage/enabled` still shows `[always]` | The kernel argument is missing (kickstart `bootloader --append` was skipped). | `root# grubby --update-kernel=ALL --args="transparent_hugepage=never"` then reboot. | `root# cat /sys/kernel/mm/transparent_hugepage/enabled` shows `[never]` (that VM). |
+| `chronyc tracking` shows "Leap status: Not synchronised" | No NTP server is reachable. | Check the VM can reach the internet (above), or add `server 192.168.200.1 iburst` to `/etc/chrony.conf` if the host serves NTP. Then `systemctl restart chronyd`. | `root# chronyc sources` shows a `^*` line (both VMs). |
+| `su - oracle -c 'ulimit -l'` is below 16896000 | The preinstall package's limits aren't applied (not installed, or you're in an old login session). | Install the preinstall package (How-To 2.5 step 1), then log in again. | `root# su - oracle -c 'ulimit -l'` shows at least 16896000 (both VMs). |
+
+---
+
+## B. Oracle software install
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `[INS-13013]` / `[INS-13014]` target environment does not meet requirements | A prerequisite check failed: kernel parameter, limit, package, swap, hostname. | Read the failed checks in the installer log (`/u01/app/oraInventory/logs/`) and fix each one (How-To 3.5 table). Don't use `-ignorePrereqFailure`. | `oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp` passes (that server). |
+| `unzip` errors or missing files; installer fails with "file not found" | The download is incomplete or corrupt. | Download again and compare `sha256sum` with the download page. | `host$ sha256sum <DB_ZIP>` matches, and so does the copy on each VM. |
+| Installer ignores a setting (wrong edition, wrong groups) | The response-file parameter name differs in your release, so the `sed` didn't change anything. | List the names your template uses (How-To 3.4) and set the matching ones. | The `grep` in How-To 3.4 prints 12 lines with your values (that server). |
+| `ORA-27140: attach to post/wait facility failed` or permission errors when users other than `oracle` connect | `root.sh` wasn't run, so the `oracle` binary isn't setuid. | `root# /u01/app/oracle/product/26ai/dbhome_1/root.sh` | `oracle$ ls -l $ORACLE_HOME/bin/oracle` shows `-rwsr-s--x` (that server). |
+| `/etc/oraInst.loc` missing; a later `opatch` or install can't find the inventory | `orainstRoot.sh` wasn't run. | `root# /u01/app/oraInventory/orainstRoot.sh` | `oracle$ cat /etc/oraInst.loc` shows `inventory_loc=/u01/app/oraInventory` (that server). |
+| `opatch lspatches` differs between prod and prod2 | Different images or RUs, or `-applyRU` was used on only one server. | Bring the lower server up to the same RU (or reinstall it from the same image and RU) **before** creating databases. | How-To 3.7 `diff` prints `PATCH LEVELS MATCH` (on prod). |
+| OPatch reports it is too old for the RU | The OPatch bundled in the image is older than the RU needs. | Replace `$ORACLE_HOME/OPatch` with the latest patch 6880880 (How-To 3.3). | `oracle$ $ORACLE_HOME/OPatch/opatch version` shows the same new version on both servers. |
+
+---
+
+## C. Creating the primary (DBCA)
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| Instance won't start: `ORA-27137: unable to allocate large pages to create a shared memory segment` | `USE_LARGE_PAGES=ONLY` and not enough free HugePages, or `memlock` is too low. | Set `vm.nr_hugepages` to (SGA in MB / 2) + 50, run `sysctl --system` (reboot if it doesn't reach the target), and check `memlock` (stage A). | `root# grep HugePages_Free /proc/meminfo` ≥ 8250 before startup; after startup, the alert log says 100% of the SGA is in large pages (prod). |
+| `ORA-27102: out of memory` at startup | The SGA is larger than the OS allows (`memlock`, `shmall`/`shmmax`), or larger than the VM's free memory. | Check the preinstall package is installed and `ulimit -l`. Don't set SGA + PGA limit near total RAM. | `SQL> startup` works; `show parameter sga_target` shows 16G (prod). |
+| `ORA-00845: MEMORY_TARGET not supported on this system` | Automatic Memory Management (`MEMORY_TARGET`) was chosen. It can't use HugePages. | Use `-memoryMgmtType AUTO_SGA` with `sga_target`/`pga_aggregate_target` (How-To 4.2), and set `memory_target=0`. | `SQL> show parameter memory_target` is 0 (prod). |
+| `[DBT-11211]` The Automatic Memory Management option is not allowed when total physical memory is greater than 4 GB | Same as above: AMM was requested. | Use `AUTO_SGA` (How-To 4.2). | DBCA runs past the memory checks. |
+| `[DBT-06801]` Specified Fast Recovery Area size is less than the recommended value | A warning; the recovery area is smaller than DBCA's estimate. | Fine for the lab at 90 GB. Raise `-recoveryAreaSize` if `/u03/fra` is bigger. | DBCA continues; `show parameter db_recovery_file_dest_size` shows 90G (prod). |
+| `sga_target` / PGA values aren't what was asked for | DBCA's memory type overrode the `-initParams` values. | `alter system set sga_target=16G sga_max_size=16G pga_aggregate_target=4G pga_aggregate_limit=8G scope=spfile;` then restart. | `SQL> show parameter sga_target` and `show parameter pga_aggregate` (prod). |
+| After a restart, connecting to `pdb1` gives `ORA-01109: database not open` | No saved state for `pdb1`. | `SQL> alter pluggable database pdb1 open;` then `alter pluggable database pdb1 save state;` | Restart the CDB; `select name, open_mode from v$pdbs` shows `PDB1 READ WRITE` (prod). |
+| `ORA-12514` connecting to `PDB1` | The listener isn't running, or the database hasn't registered yet. | `oracle$ lsnrctl start`, then `SQL> alter system register;` | `oracle$ lsnrctl status` lists service `pdb1` as `READY` (prod). |
+
+---
+
+## D. Primary prep and Oracle Net
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `alter database flashback on` fails with `ORA-38706` / `ORA-38709` | No recovery area configured. | `alter system set db_recovery_file_dest_size=90G; alter system set db_recovery_file_dest='/u03/fra';` then retry. | `select flashback_on from v$database` is `YES` (prod). |
+| `ORA-01156` when adding standby redo logs | Run on a standby while redo apply is running. | `DGMGRL> edit database proddb_stby set state='APPLY-OFF';`, add the logs, then `set state='APPLY-ON'`. | `select count(*) from v$standby_log` is 4 (that database). |
+| Standby alert log: "No standby redo logfiles of size N blocks available" | Standby redo logs are missing or a different size from the online logs. | Drop and re-add them at exactly the online log size (1 GB), with one more group than the online logs (How-To 5.3). Do it on **both** databases. | `select bytes/1024/1024 from v$standby_log` all 1024 on both; `v$log` also 1024. |
+| `TNS-12541: no listener` | The listener isn't started on the target server, or port 1521 is blocked. | `oracle$ lsnrctl start` on the target; `root# firewall-cmd --permanent --add-port=1521/tcp && firewall-cmd --reload`. | `oracle$ tnsping PRODDB_STBY` returns OK (from the **other** server). |
+| `ORA-12170` / `TNS-12535` connect timeout | A firewall drops the packets (instead of refusing them), or the address is wrong. | Open 1521/tcp on the target (above). Check the IP in `tnsnames.ora`. | `oracle$ tnsping` to the other server returns OK in a few ms. |
+| `ORA-12154: could not resolve the connect identifier` | The alias is missing from `tnsnames.ora` on the server you're connecting **from**, or there's a typo. | Copy the identical `tnsnames.ora` to both servers (How-To 5.6). | `oracle$ tnsping PRODDB` and `tnsping PRODDB_STBY` both resolve (on **both** servers). |
+| `ORA-12545` / `TNS-12545` target host or object does not exist | The hostname in `tnsnames.ora` doesn't resolve on this server. | Add both hosts to `/etc/hosts` (How-To 2.5 step 2). | `root# getent hosts prod.dg.lab prod2.dg.lab` (both servers). |
+| `ORA-12514: listener does not currently know of service` | The service isn't registered, or there's a typo in `SERVICE_NAME`/`GLOBAL_DBNAME`. | Running database: `alter system register;`. Static service: fix `listener.ora`, then `lsnrctl reload`. | `oracle$ lsnrctl status` lists the exact service name (target server). |
+| `lsnrctl status` doesn't show `proddb_DGMGRL` / `proddb_stby_DGMGRL` | `listener.ora` was edited after the listener started, or `SID_LIST_LISTENER` doesn't match the listener's name. | `oracle$ lsnrctl reload`. The listener is named `LISTENER`, so the list must be `SID_LIST_LISTENER`. | `oracle$ lsnrctl status` shows the `_DGMGRL` service with status `UNKNOWN` (that server). |
+| `TNS-01155: Incorrectly specified SID_LIST_LISTENER parameter` | A syntax error (unbalanced parentheses) in `listener.ora`. | Fix the file; compare it with How-To 5.5. | `oracle$ lsnrctl reload` gives no error (that server). |
+| `TNS-12542: address already in use` on `lsnrctl start` | A listener is already running on 1521 (possibly from another home). | `oracle$ lsnrctl status` to see which; stop the old one. | `root# ss -ltnp` shows one `tnslsnr` on 1521 (that server). |
+| `ORA-01017: invalid username/password` for `sys@PRODDB as sysdba` from prod2 | Wrong password, or `REMOTE_LOGIN_PASSWORDFILE` isn't `EXCLUSIVE`, or the password file is missing. | Check the parameter and `$ORACLE_HOME/dbs/orapwproddb`. Reset the password only with `alter user sys identified by ...` (it updates the file). | `oracle$ sqlplus sys@PRODDB as sysdba` works **from prod2**. |
+
+---
+
+## E. RMAN duplicate (building the standby)
+
+Find the **first** error: `oracle$ grep -nE 'RMAN-|ORA-' /home/oracle/dup_proddb_stby.log | head`
+(prod2), then read prod2's alert log at the same time.
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `ORA-12528: listener: all appropriate instances are blocking new connections` | The auxiliary is in `NOMOUNT` and there's no static `proddb_stby` entry. | Add the static `proddb_stby` entry to prod2's `listener.ora` (How-To 5.5), then `lsnrctl reload`. | `oracle$ sqlplus sys@PRODDB_STBY as sysdba` connects to the `STARTED` instance (from prod2). |
+| `RMAN-04006: error from auxiliary database: ORA-01017` | The password file on prod2 is missing, misnamed, or not a copy of the primary's. | `scp` prod's `orapwproddb` to prod2 as `orapwproddb_stby` (How-To 6.1). | `md5sum` of both files match; `sqlplus sys@PRODDB_STBY as sysdba` works (prod2). |
+| `ORA-17627` / `ORA-17629`: cannot connect to the remote database server | The auxiliary pulls from the primary by its connect string, and `PRODDB` doesn't resolve or connect **from prod2**. | Fix `tnsnames.ora` on prod2 and the network (stage D). | `oracle$ sqlplus sys@PRODDB as sysdba` works **from prod2**. |
+| `ORA-27137` when RMAN restarts the auxiliary | The standby inherits `USE_LARGE_PAGES=ONLY`, and prod2 has no (or too few) HugePages. | Configure HugePages on prod2 (How-To 2.5 step 3). | `root# grep HugePages_Free /proc/meminfo` ≥ 8250 with no instance running (prod2). |
+| `ORA-00205: error in identifying control file` / `ORA-27040: file create error` | A control-file directory from How-To 6.2 doesn't exist. | `oracle$ mkdir -p /u02/oradata/PRODDB_STBY/controlfile /u03/fra/PRODDB_STBY/controlfile` | `ls -ld` on both directories shows `oracle` as owner (prod2). |
+| `ORA-09925: Unable to create audit trail file` | The audit directory doesn't exist. | `oracle$ mkdir -p /u01/app/oracle/admin/proddb_stby/adump` | `ls -ld` shows it, owned by `oracle` (prod2). |
+| `ORA-01261: Parameter db_recovery_file_dest destination string cannot be translated` | `/u03/fra` is missing or not writable on prod2. | `root# mkdir -p /u03/fra && chown oracle:oinstall /u03/fra` | `oracle$ touch /u03/fra/x && rm /u03/fra/x` (prod2). |
+| `ORA-19504` / `ORA-27040` failed to create file under `/u02/oradata` | Permissions on `/u02/oradata`, or the disk is full. | `root# chown -R oracle:oinstall /u02`; check `df -h /u02/oradata`. | `oracle$ touch /u02/oradata/x && rm /u02/oradata/x` (prod2). |
+| `RMAN-05001: auxiliary file name ... conflicts with a file used by the target database` | `nofilenamecheck` is missing. | Add `nofilenamecheck` to the `duplicate` command (How-To 6.6). | The duplicate gets past the restore step. |
+| `RMAN-06136: Oracle error from auxiliary database` | A wrapper: the real error is the `ORA-` right after it. | Look up that `ORA-` in this table. | — |
+| On retry, `startup nomount` uses the wrong settings, or fails with `ORA-27137` | A partial `spfileproddb_stby.ora` from the failed attempt is used before the pfile. | `shutdown abort`, remove `$ORACLE_HOME/dbs/spfileproddb_stby.ora`, clean `/u02/oradata/PRODDB_STBY` and `/u03/fra/PRODDB_STBY` (**prod2 only**), recreate the control-file directories, and restart from How-To 6.4. | `SQL> show parameter spfile` is empty after `startup nomount` (prod2). |
+| After the duplicate, `v$standby_log` on prod2 is empty | The primary had no standby redo logs when the duplicate ran. | Add 4 × 1 GB standby logs on prod2 (apply is off at this point). | `select count(*) from v$standby_log` is 4 (prod2). |
+| The standby's DBID is different from the primary's | Not created as a standby duplicate (`for standby` missing), or DBCA was run on prod2. | Rebuild: clean prod2 and redo How-To section 6. | `select dbid from v$database` matches (prod and prod2). |
+
+---
+
+## F. Data Guard broker
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `ORA-16525: the Oracle Data Guard broker is not yet available` | `DG_BROKER_START` is `FALSE`, or `DMON` has only just started. | `SQL> alter system set dg_broker_start=true scope=both;` on **that** database; wait a few seconds. | `oracle$ ps -ef` shows `ora_dmon_<SID>` (that server). |
+| `ORA-16596: member not part of the Oracle Data Guard broker configuration` | `DGMGRL` is connected to a database not yet added, or the name used is wrong. | `show configuration` to list members; use the `DB_UNIQUE_NAME` exactly. | `DGMGRL> show configuration;` lists both members. |
+| `ORA-16698: member has a LOG_ARCHIVE_DEST_n parameter with SERVICE attribute set` | `LOG_ARCHIVE_DEST_2` (or another) was set by hand. | `SQL> alter system set log_archive_dest_2='' scope=both;` on the database that has it, then retry. | `SQL> show parameter log_archive_dest_2` is empty before `ADD DATABASE` (both). |
+| `ORA-16642: DB_UNIQUE_NAME mismatch` | The name in `ADD DATABASE` doesn't match the standby's `DB_UNIQUE_NAME`. | `add database proddb_stby as connect identifier is PRODDB_STBY;` | `SQL> show parameter db_unique_name` on prod2 is `proddb_stby`. |
+| `ORA-16625: cannot reach member` | Network problem between the broker and that member (listener, `tnsnames.ora`, firewall). | Fix the network (stage D). Test from **both** servers. | `DGMGRL> validate network configuration for all;` passes. |
+| `ORA-16664: unable to receive the result from a member` | That member's broker can't be reached: instance down, `DMON` not running, or network. | Start the instance (`startup mount` on a standby) and check `DG_BROKER_START`. | `DGMGRL> show database <name>;` shows a status, not an error. |
+| `ORA-16532: Oracle Data Guard broker configuration does not exist` | Connected to a database with no configuration file (wrong database, or the `dr1/dr2*.dat` files were removed). | Connect to the right database. If the files are lost on both, recreate the configuration (How-To 7.2–7.4). | `DGMGRL> show configuration;` works. |
+| `ORA-16714` / `ORA-16792`: property value is inconsistent with the member setting | A broker-managed parameter was changed with `ALTER SYSTEM`. | `DGMGRL> show database proddb InconsistentLogXptProps;` (redo transport properties) and `DGMGRL> validate database proddb_stby spfile;` (parameter differences) name it. Set the value back through `DGMGRL` (`edit database ... set property ...`). The older `InconsistentProperties` property isn't in the 26ai broker documentation. | `show configuration` is `SUCCESS`; `InconsistentLogXptProps` lists nothing. |
+| `ORA-16809: multiple warnings detected` / `ORA-16810: multiple errors or warnings detected` | A summary code. | `DGMGRL> show database <name>;` lists the real ones. Fix the oldest. | `show configuration` is `SUCCESS`. |
+| `validate static connect identifier` fails | The `_DGMGRL` static entry is missing or misspelled, or `StaticConnectIdentifier` points at the wrong host. | Fix `listener.ora` (How-To 5.5) and `lsnrctl reload`. | `DGMGRL> validate static connect identifier for all;` passes. |
+| `dgmgrl /` works for `show`, but `switchover`/`validate` fails with `ORA-01017` | OS authentication gives `DGMGRL` no credentials for the **other** database. | Always connect with `dgmgrl sys@PRODDB` (or `sys@PRODDB_STBY`). | The command completes. |
+
+---
+
+## G. Redo transport and apply (day to day)
+
+Check transport first (on the **primary**), then apply (on the
+**standby**). Transport errors explain most apply lag.
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `ORA-16855: transport lag has exceeded specified threshold` / `ORA-16857: member disconnected from redo source for longer than specified threshold` | Redo isn't arriving. The real reason is in `v$archive_dest_status.error` on the primary. | Read that error and fix it (rows below). Normal for a minute after `ENABLE CONFIGURATION`, a restart or a snapshot. | `select status, error from v$archive_dest_status where dest_id=2;` is `VALID` with no error (primary). |
+| Destination error `ORA-16191: Primary log shipping client not logged on standby` (often with `ORA-01017`) | The password files differ (recreated with `orapwd`, or `SYS` password changed on one side). | Copy the primary's password file to the standby again (How-To 6.1), keeping the standby's file name. | Transport status `VALID` after the next log switch (primary). |
+| Destination error `ORA-12541` / `ORA-12514` / `ORA-12170` | The primary can't reach the standby's listener. | Fix the listener, firewall or `tnsnames.ora` **on the primary's side** (stage D). | `oracle$ tnsping PRODDB_STBY` from the primary server. |
+| Destination error `ORA-03113` / `ORA-03135`, coming and going | The network drops idle connections. | Add `SQLNET.EXPIRE_TIME = 10` to `sqlnet.ora` on both servers. | No new `ORA-03135` in the primary's alert log. |
+| `ORA-16853: apply lag has exceeded specified threshold` while transport lag is 0 | Redo arrives but isn't applied fast enough, or apply is stopped. | Check `v$dataguard_process` for `MRP0`. If it's present, the standby is slow: check disk I/O and CPU on prod2. | `select name, value from v$dataguard_stats where name='apply lag';` returns to about 0 (standby). |
+| `ORA-16766: Redo Apply is stopped` | Apply stopped because of an error, or was left `APPLY-OFF`. | Read the standby alert log for the error that stopped `MRP0`, fix it, then `DGMGRL> edit database proddb_stby set state='APPLY-ON';` | `v$dataguard_process` shows `MRP0` `APPLYING_LOG` or `WAIT_FOR_LOG` (standby). |
+| No standby log is ever `ACTIVE`; apply is always one log behind | Real-time apply isn't in use: standby redo logs are missing or the wrong size. | See stage D (standby redo log size). | `select recovery_mode from v$archive_dest_status where dest_id=2;` on the **primary** shows `MANAGED REAL TIME APPLY`. |
+| Primary hangs on commit or log switch: `ORA-00257: Archiver error` / `ORA-19809` / `ORA-19815` (recovery area full) | `/u03/fra` is full of archived logs and Flashback logs. | Set the deletion policy (How-To 8.7). Then free space: `RMAN> delete noprompt archivelog all completed before 'sysdate-1';` (only logs already applied), or raise `db_recovery_file_dest_size` if the disk has room. | `select space_used, space_reclaimable, space_limit from v$recovery_file_dest;` well under the limit (that server). |
+| Standby apply stops with `ORA-01111` / `ORA-01274` and an `UNNAMED` datafile | A datafile was added on the primary while `STANDBY_FILE_MANAGEMENT=MANUAL`. | On the standby: `alter system set standby_file_management=AUTO;` then `alter database create datafile '<UNNAMED file name>' as new;` then restart apply. | `select name from v$datafile where name like '%UNNAMED%'` returns nothing; `MRP0` is applying (standby). |
+| Reading data on the standby (after a role change) gives `ORA-01578` / `ORA-26040` (block was loaded using NOLOGGING) | `NOLOGGING` operations ran on the primary while force logging was off. | Turn on force logging on the primary (How-To 5.1). Then on the standby: `RMAN> recover database from service PRODDB nonlogged block;` (with apply stopped). | `select force_logging from v$database` is `YES` (primary); `select count(*) from v$nonlogged_block` is 0 (standby). |
+| `v$archive_dest_status.gap_status` shows a gap that doesn't close | A missing archived log can't be sent: deleted on the primary, or `FAL_SERVER` is wrong. | Check `show parameter fal_server` on the standby (should be `PRODDB`). If the log is gone from the primary, roll the standby forward: `RMAN> recover standby database from service PRODDB;` (on the standby, apply off). | `gap_status` is `NO GAP` (primary); apply lag about 0 (standby). |
+| Standby alert log: `ORA-16401: archive log rejected by Remote File Server (RFS)` | Usually harmless: the standby already has that log (often after a gap was resolved). | None if the lag is 0. | `DGMGRL> show database proddb_stby;` shows `SUCCESS`. |
+| Apply lag grows during load and takes a long time to recover | The standby can't apply as fast as the primary generates redo (disk, CPU or memory). | Check the VM's disk cache settings (`cache=none,io=native`) and host I/O. Compare the active apply rate with the redo rate. | `select item, sofar from v$recovery_progress where item like '%Apply Rate%';` (standby). |
+| `show configuration` shows "Snapshot standby database" | The snapshot-standby test (How-To 8.4) wasn't converted back. | `DGMGRL> convert database proddb_stby to physical standby;` | `show configuration` shows `Physical standby database`, `SUCCESS`. |
+
+---
+
+## H. Switchover, failover, reinstate, FSFO
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| `validate database` says `Ready for Switchover: No` | Apply lag, missing standby logs, Flashback off, or a static connect identifier problem. The output names it. | Fix what it names (stages D, F, G). | `DGMGRL> validate database <target>;` shows `Ready for Switchover: Yes`. |
+| Switchover stops with `ORA-12514`, telling you to start the old primary manually | The broker can't restart the old primary: its static `<db_unique_name>_DGMGRL` service is missing or wrong. | On the old primary's server: `SQL> startup mount`. The broker finishes the switchover. Then fix `listener.ora` (How-To 5.5). | `DGMGRL> show configuration;` is `SUCCESS`; `validate static connect identifier for all` passes. |
+| `ORA-16516: current state is invalid for the attempted operation` | A member is in the wrong state for the command: for example, apply off, or the target is a snapshot standby. | `DGMGRL> show database <name>;` and fix the state first. | The command runs. |
+| After a switchover, `pdb1` on the new primary is `MOUNTED` | `pdb1`'s saved state only exists for the other instance. | On the new primary: `alter pluggable database pdb1 open;` and `alter pluggable database pdb1 save state;` (once per server). | `select name, open_mode from v$pdbs` is `READ WRITE` after the next switchover (new primary). |
+| Applications get `ORA-12514` after a switchover | They connect to a service or alias that only exists on the old primary. | Use the role-based service `pdb1_rw` and the `PDB1_RW` alias with both addresses (How-To 9.3). If `pdb1_rw` isn't running: `exec dbms_service.start_service('pdb1_rw')` in `pdb1` on the new primary. | `oracle$ lsnrctl status` on the primary's server lists `pdb1_rw`; `sqlplus dgtest@PDB1_RW` connects. |
+| After a failover, `show configuration` shows `ORA-16661: the standby database needs to be reinstated` | Expected: the old primary is disabled until reinstated. | Start it to `MOUNT` and `DGMGRL> reinstate database proddb;` (How-To 9.6). | `show configuration` is `SUCCESS`, with `proddb` as physical standby. |
+| The old primary won't open after a failover: `ORA-16649: possible failover to another database prevents this database from being opened` | Protection against split brain: the broker knows another database is primary. | **Don't** force it open. Start it to `MOUNT` and reinstate. | As above. |
+| `REINSTATE` fails with `ORA-16653` and `ORA-38754` (required redo log not available) or a Flashback error | Flashback was off on the old primary, or the Flashback logs don't go back far enough. | Rebuild the old primary as a new standby with RMAN duplicate (How-To section 6 with the servers' roles swapped). | `show configuration` is `SUCCESS` after the rebuild. |
+| `ORA-16795: the standby database needs to be re-created` | Reinstate isn't possible for this member. | Rebuild it with RMAN duplicate, as above. | As above. |
+| FSFO didn't fail over when the primary went down | The observer isn't running, the standby was over `FastStartFailoverLagLimit`, or the threshold hadn't passed yet. | `DGMGRL> show fast_start failover;` and read the observer log (`/home/oracle/fsfo_obs1.log`). | `show fast_start failover` shows the observer and the target as `SYNCHRONIZED` or `TARGET UNDER LAG LIMIT`. |
+| `ORA-16819: fast-start failover observer not started` / `ORA-16820: fast-start failover observer is no longer observing this database` | The observer process stopped, or can't reach that database. | Restart it in `tmux` (How-To 9.7). Check that the observer machine reaches both databases (`tnsping`). | `show fast_start failover` lists `obs1` as active. |
+| `ORA-16817: unsynchronized fast-start failover configuration` / `ORA-16829: fast-start failover configuration is lagging` | The target is behind the lag limit or not receiving redo, so FSFO won't fire. | Fix transport and apply (stage G). | `show configuration` is `SUCCESS`; FSFO status `TARGET UNDER LAG LIMIT` / `SYNCHRONIZED`. |
+| FSFO failed over during planned maintenance | FSFO was still enabled when the primary was taken down on purpose. | Reinstate (above). Next time, `DGMGRL> disable fast_start failover;` before the maintenance. | `show fast_start failover` shows `Disabled` before the maintenance. |
+
+---
+
+## I. Snapshots and VM operations
+
+| Symptom | Cause | Fix | Verify (where) |
+| --- | --- | --- | --- |
+| After reverting a snapshot, the configuration is in `ERROR`, the standby wants redo the primary doesn't have, or the standby is "ahead" of the primary | Only **one** VM was reverted, or the two were reverted to **different** snapshots. | Shut down both and revert **both** to the **same** snapshot name (How-To 9.8). | `DGMGRL> show configuration;` is `SUCCESS` after starting both. |
+| After a host reboot, nothing is running | This lab doesn't start the databases at boot. | `SQL> startup` on prod, then `SQL> startup mount` on prod2. Start the listeners if needed. | `DGMGRL> show configuration;` is `SUCCESS` within a minute or two. |
+| Lag warnings after the host suspended or paused a VM | The paused VM's clock and connections stalled. | Wait for transport to reconnect. If the clock drifted, `root# chronyc makestep` on that VM. | `chronyc tracking` is normal; `show configuration` is `SUCCESS`. |
+| `virsh snapshot-create-as` fails ("internal snapshot ... not supported") | The VM uses UEFI firmware or raw disks; internal snapshots need qcow2 and BIOS. | Use qcow2 disks (How-To 2.4), or take external snapshots with `--disk-only`. | `host$ sudo virsh snapshot-list prod` lists the new snapshot. |
+| Snapshot of running databases needs instance recovery after revert | The snapshot was taken while the databases were open (crash-consistent only). | Take snapshots with the databases shut down (standby first, then primary). | The alert log after revert shows a normal startup, no crash recovery. |
+
+---
+
+## Error code index
+
+| Code | Stage | Short meaning |
+| --- | --- | --- |
+| `INS-13013`, `INS-13014` | B | Installer prerequisite checks failed |
+| `DBT-06801` | C | Recovery area smaller than recommended (warning) |
+| `DBT-11211` | C | AMM not allowed with more than 4 GB RAM |
+| `ORA-00205` | E | Can't identify control file |
+| `ORA-00257` | G | Archiver error (recovery area full) |
+| `ORA-00845` | C | `MEMORY_TARGET` not supported |
+| `ORA-01017` | D, E, F, G | Invalid username/password (often the password file) |
+| `ORA-01109` | C | Database (PDB) not open |
+| `ORA-01111`, `ORA-01274` | G | Datafile added on primary not created on standby |
+| `ORA-01156` | D | Recovery in progress (standby logs with apply on) |
+| `ORA-01261` | E | Recovery area destination can't be translated |
+| `ORA-01578`, `ORA-26040` | G | Block corrupted / loaded with NOLOGGING |
+| `ORA-03113`, `ORA-03135` | G | Connection lost |
+| `ORA-09925` | E | Can't create audit trail file |
+| `ORA-12154` | D | Can't resolve connect identifier |
+| `ORA-12170` / `TNS-12535` | D, G | Connect timeout |
+| `ORA-12514` | C, D, G, H | Listener doesn't know the service |
+| `ORA-12528` | E | Instance blocking connections (`NOMOUNT`) |
+| `ORA-12541` / `TNS-12541` | D, G | No listener |
+| `ORA-12545` / `TNS-12545` | D | Host doesn't resolve |
+| `ORA-16191` | E, G | Log shipping client not logged on standby (password file) |
+| `ORA-16401` | G | Archive log rejected by RFS (usually harmless) |
+| `ORA-16516` | H | Invalid state for the operation |
+| `ORA-16525` | F | Broker not yet available |
+| `ORA-16532` | F | Broker configuration does not exist |
+| `ORA-16596` | F | Member not part of the configuration |
+| `ORA-16625` | F | Can't reach member |
+| `ORA-16642` | F | `DB_UNIQUE_NAME` mismatch |
+| `ORA-16649` | H | Failover to another database prevents opening |
+| `ORA-16653`, `ORA-38754` | H | Reinstate failed / Flashback redo not available |
+| `ORA-16661` | H | Standby needs to be reinstated (expected after failover) |
+| `ORA-16664` | F | No result from a member |
+| `ORA-16698` | F | `LOG_ARCHIVE_DEST_n` set by hand |
+| `ORA-16714`, `ORA-16792` | F | Property inconsistent with the database setting |
+| `ORA-16766` | G | Redo Apply stopped |
+| `ORA-16795` | H | Standby must be re-created |
+| `ORA-16809`, `ORA-16810` | F | Multiple warnings / errors (summary) |
+| `ORA-16817`, `ORA-16829` | H | FSFO unsynchronized / lagging |
+| `ORA-16819`, `ORA-16820` | H | Observer not started / not observing |
+| `ORA-16853` | G | Apply lag over threshold |
+| `ORA-16855`, `ORA-16857` | G | Transport lag over threshold / disconnected from redo source |
+| `ORA-17627`, `ORA-17629` | E | Can't connect to remote database during duplicate |
+| `ORA-19504`, `ORA-27040` | E | Can't create file |
+| `ORA-19809`, `ORA-19815` | G | Recovery area limit reached / almost full |
+| `ORA-27102` | C | Out of memory |
+| `ORA-27137` | C, E | Can't allocate large pages |
+| `ORA-27140` | B | Post/wait facility (`root.sh` not run) |
+| `ORA-38706`, `ORA-38709` | D | Can't turn on Flashback (no recovery area) |
+| `RMAN-04006` | E | Error from auxiliary database |
+| `RMAN-05001` | E | Auxiliary file name conflicts (`nofilenamecheck`) |
+| `RMAN-06136` | E | Oracle error from auxiliary database (wrapper) |
+| `TNS-01155` | D | `SID_LIST_LISTENER` syntax error |
+| `TNS-12542` | D | Address already in use |

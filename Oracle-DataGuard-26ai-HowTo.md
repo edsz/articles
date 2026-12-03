@@ -1,0 +1,3137 @@
+# Oracle Data Guard 26ai — Two-Server Lab on KVM/QEMU
+
+## Introduction
+
+### What this guide is
+
+This guide builds a working Oracle Data Guard 26ai environment from two
+Oracle Linux 9 virtual machines on KVM/QEMU/libvirt: one server runs the
+live (primary) database, the other runs a physical standby that Data Guard
+keeps continuously in sync. By the end you will have a broker-managed
+configuration you can switch over, fail over, and reinstate — and you will
+know *why* each step is there, because most Data Guard failures come from a
+skipped prerequisite rather than a wrong command.
+
+A companion guide, [**Common Issues**](Oracle-DataGuard-26ai-Common-Issues.md), collects symptom → cause → fix tables
+organized by the stage where each problem appears. If something breaks,
+check the "Common Issues" guide.
+
+### What Data Guard is
+
+Oracle Data Guard maintains one or more synchronized copies (standby
+databases) of a production database (the primary). The primary ships its
+redo — the change log of every committed transaction — over Oracle Net to
+the standby, which applies it continuously. If the primary is lost or needs
+maintenance, a standby takes over its role.
+
+| Term | Meaning |
+| --- | --- |
+| **Primary** | The open, read-write database that applications use. |
+| **Physical standby** | A block-for-block copy kept current by applying redo (Redo Apply). This guide builds one. |
+| **Redo transport** | The two options for sending redo from primary to standby are: `SYNC` (wait for the standby to acknowledge) or `ASYNC` (don't wait). |
+| **Standby redo logs (SRLs)** | Log files on the standby that receive incoming redo in real time. |
+| **Switchover** | A planned, zero-data-loss role swap. Both databases survive. |
+| **Failover** | An unplanned role change when the primary is gone. May lose data depending on protection mode. |
+| **Data Guard Broker / `DGMGRL`** | The framework and command-line tool that manage the configuration as one unit. |
+| **Fast-Start Failover (FSFO)** | Automatic failover driven by an observer process. |
+
+Oracle AI Database 26ai is delivered as Release Updates (RUs) numbered
+23.26.x. This guide follows the **Oracle AI Database 26ai documentation**
+(Release 26); the books it relies on are listed under
+[Oracle documentation (26ai)](#oracle-documentation-26ai).
+
+### Advantages and disadvantages
+
+#### Advantages
+
+| Advantage | What it means in practice |
+| --- | --- |
+| **Disaster recovery with little or no data loss** | A complete, current copy of the database on separate hardware. In Maximum Availability mode with the standby in sync, a failover loses no committed transactions. In Maximum Performance mode, it loses at most a few seconds of redo. |
+| **Fast recovery time** | A failover opens the standby as the primary in a minute or two, with optional automatic failover (Fast-Start Failover). The alternative of restoring from backup may take hours for a large database. |
+| **Planned maintenance with minimal downtime** | Switch over to the standby, patch or rebuild the old primary, then switch back. Applications see one short outage per switchover instead of the whole maintenance window. |
+| **Protection against physical corruption** | The standby is built from redo, not by copying disk blocks, and checks redo as it applies it. Corruption caused by the primary's storage or OS isn't copied across, as it can be with storage-level mirroring. |
+| **Choice of protection level** | Maximum Performance, Maximum Availability or Maximum Protection, trading commit latency against potential data loss. You can change modes later without rebuilding anything. |
+| **Simple, managed role changes** | The broker (`DGMGRL`) does switchover, failover and reinstate with one command each, and validates the configuration beforehand. |
+| **Fast return after a failover** | With Flashback Database, the old primary is reinstated as a standby in minutes instead of being rebuilt. |
+| **Offload work to the standby** | RMAN backups can run on the mounted standby without buying any extra option. This doesn't make the standby free: the standby server must already have its own Enterprise Edition (EE) licenses (section 1.6), and the EE license includes database backup. With an Active Data Guard license on both the primary and the standby, the standby can also serve read-only queries and reports. |
+| **Safe testing on real data** | A snapshot standby can be opened read-write for tests and then rolled back to a physical standby (section 8.4). |
+| **Included in Enterprise Edition** | Basic Data Guard (redo apply, the broker, switchover, failover, Fast-Start Failover) needs no extra option beyond Enterprise Edition. Both servers still need their own Enterprise Edition licenses (section 1.6). |
+| **Built into the database** | No third-party replication software, agents or storage features to install, patch and support separately. |
+
+#### Disadvantages
+
+| Disadvantage | What it means in practice |
+| --- | --- |
+| **Not a backup** | A logical mistake (a dropped table, a bad `UPDATE`) reaches the standby within seconds. You still need RMAN backups and Flashback Database. |
+| **Double the hardware, storage and licensing** | The standby needs the same capacity as the primary to run the workload after a role change. It must be licensed like the primary from the day it's built, not only after a failover (section 1.6). |
+| **The standby is idle without Active Data Guard** | A plain physical standby stays mounted and can't be queried. Read-only access while applying redo, DML redirection, automatic block repair and far sync instances all need the separately licensed **Active Data Guard** option, on the primary as well as the standby. |
+| **Like-for-like environments** | Primary and standby must run the same Oracle release and RU and a compatible OS platform. Both sides must be patched together. |
+| **The network becomes part of the database** | `SYNC` transport adds a network round trip to every commit. A slow or unreliable link shows up as application slowness, growing lag, or a standby that falls behind. |
+| **Whole-database protection only** | A physical standby protects the entire CDB with all its PDBs. You can't protect only some tables or schemas, or send data to a different database version or platform. (Oracle GoldenGate does that, at extra cost and complexity.) |
+| **`NOLOGGING` operations break the copy** | Unless the primary is in `FORCE LOGGING` mode, operations that skip redo leave blocks on the standby that are unreadable after a failover. Force logging can slow some bulk loads. |
+| **More to operate and monitor** | Two databases, two listeners, password files, standby redo logs, recovery areas on both sides, lag monitoring, and regular switchover tests. A standby that nobody checks can be days behind when you need it. |
+| **Failover isn't free** | After a failover, the old primary must be reinstated (needs Flashback) or rebuilt, and applications must be able to find the new primary (section 9.3). |
+| **A lab on one host doesn't show real resilience** | Two VMs on one KVM host protect against database failure, not host failure. That's fine for learning, but production standbys belong on separate hardware, ideally at a separate site. |
+
+For how Data Guard compares with RAC, GoldenGate, SharePlex and other
+options, see the next section.
+
+### Alternatives to Oracle Data Guard
+
+Data Guard isn't the only way to protect an Oracle database or keep it
+available. The options below solve overlapping but different problems.
+Some replace Data Guard; others are usually **combined** with it. Product
+features and licensing change between releases, so check the vendor's
+current documentation and your Oracle license agreement before choosing.
+
+They fall into five groups:
+
+| Group | How it works | Examples |
+| --- | --- | --- |
+| **Clustering** | Several servers run the *same* database on shared storage | Oracle RAC, RAC One Node, active/passive failover clusters |
+| **Logical replication** | Reads changes from the redo logs and replays them as SQL on another database | Oracle GoldenGate, Quest SharePlex, other change-data-capture (CDC) tools |
+| **Physical standby without Data Guard** | Ships archived logs and applies them to a standby copy | Dbvisit StandBy, a manual (scripted) standby |
+| **Infrastructure replication** | Copies disk blocks or whole VMs below the database | Storage array replication, VM replication |
+| **Backup and managed services** | Restore from backup, or let a cloud provider run the standby | RMAN, Zero Data Loss Recovery Appliance, cloud-managed databases |
+
+#### Oracle Real Application Clusters (RAC)
+
+Two or more servers each run an instance of the **same** database, all
+reading and writing the same shared storage (usually ASM). If one server
+fails, the others keep running and sessions reconnect to a surviving
+instance. A separately licensed option for Enterprise Edition, built on
+Oracle Grid Infrastructure.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Survives a server or instance failure in seconds, with no data loss (there's only one copy of the data). | **One copy of the data:** doesn't protect against storage failure, corruption, site loss or human error. |
+| All nodes are active, so it adds capacity (scale-out) as well as availability. | Needs shared storage, a private interconnect and Grid Infrastructure. Much more complex to build and run (see the companion GI/RAC lab guide). |
+| Rolling patches: most RUs can be applied one node at a time with no full outage. | Separately licensed, on every node. |
+| Transparent to most applications with services and Application Continuity. | Applications not designed for it can suffer from cross-node contention ("cluster waits"). |
+| Extended (stretch) clusters can span two nearby sites. | Stretch clusters need very low latency between sites and a third site for the voting disk. |
+
+**Best for:** surviving server failures and scaling a busy database
+within one site. Oracle's Maximum Availability Architecture (MAA) pairs
+**RAC at each site with Data Guard between sites**, so the two complement
+each other more than they compete.
+
+#### Oracle RAC One Node
+
+A single instance that Clusterware can move ("relocate") to another node
+in the cluster, online, for maintenance, or restart there after a
+failure. Separately licensed, and cheaper than full RAC.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Online relocation for planned maintenance, and automatic restart on another node after a failure. | Only one active instance: no scale-out, and an unplanned failure means a restart (minutes), not seconds. |
+| Can be upgraded to full RAC later. | Still needs Grid Infrastructure and shared storage, so most of RAC's complexity. |
+| Lower license cost than RAC. | Same single-copy limits as RAC: no protection for storage, corruption or site loss. |
+
+#### Active/passive failover clusters
+
+OS-level clustering such as **Pacemaker** (Linux HA), **Veritas
+InfoScale (Cluster Server)**, or Oracle Clusterware protecting a
+single-instance database. One server runs the database; when it fails,
+the cluster mounts the shared storage on the other server and starts the
+database there.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Works with Standard Edition 2 (SE2) as well as Enterprise Edition. | Failover is a crash and restart: minutes of downtime plus instance recovery. |
+| Simple idea, widely known by system administrators. | Shared storage is a single point of failure. No protection for corruption or site loss. |
+| No second copy of the data to keep in sync. | The passive server sits idle. Under Oracle's "10-day rule", it can run the database unlicensed for up to 10 separate days a year; beyond that, it must be licensed (section 1.6). |
+| | Cluster software and fencing must be configured carefully to avoid both servers mounting the storage at once. |
+
+#### Oracle GoldenGate
+
+**Logical replication**: GoldenGate reads committed changes from the
+redo logs (Extract), writes them to trail files, sends them to the target
+and applies them as SQL (Replicat). Source and target are separate,
+fully open databases. Separately licensed (Oracle).
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Both databases are open read-write. **Active-active** replication with conflict detection and resolution is possible. | Asynchronous: some data loss is possible on failover. There's no "zero data loss" mode like Data Guard's Maximum Availability. |
+| **Heterogeneous:** different Oracle versions, platforms and endianness, and non-Oracle targets (PostgreSQL, SQL Server, Kafka, cloud data stores). | Separately licensed per processor on source **and** target, and usually costs more than Active Data Guard. |
+| Can replicate a subset: chosen schemas, tables, even rows and columns, with transformations. | Not every data type, DDL or operation is supported the same way. Needs supplemental logging and careful handling of keys, sequences and triggers. |
+| The standard tool for **near-zero-downtime upgrades and migrations** between versions or platforms. | More moving parts (Extract, trails, Replicat, distribution paths) to monitor and tune. Lag must be watched. |
+| | Failover is a manual or scripted application-level switch. There's no single-command role change like `SWITCHOVER`. |
+
+**Best for:** migrations and upgrades, active-active designs, feeding
+other systems, and replication across versions or platforms. Often runs
+**alongside** Data Guard, which still protects each site's database.
+
+#### Quest SharePlex
+
+A third-party **logical replication** product from Quest Software,
+similar in approach to GoldenGate. It captures changes from the Oracle
+redo logs and posts them to one or more targets. Licensed from Quest.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Both source and target are open. The target can be used for reporting, and active-active setups with conflict resolution are supported. | Asynchronous: some data loss is possible on failover. Not a zero-data-loss DR solution. |
+| Replicates between Oracle versions and platforms, and to non-Oracle targets (for example PostgreSQL, SQL Server, Kafka and cloud data platforms). | A third-party product: separate license, vendor support, and its own compatibility matrix for each new Oracle release, so check that 26ai is supported before upgrading. |
+| Selective replication of schemas or tables, with filtering. | Some data types, DDL and operations have limitations. Needs supplemental logging and primary or unique keys on replicated tables. |
+| Commonly used for migrations and upgrades with very short cutovers. | Failover is application-level and must be scripted and tested. There's no broker-style switchover or reinstate. |
+| Often chosen by sites that want logical replication without GoldenGate. | Queues, posting lag and out-of-sync detection need regular monitoring. |
+
+**Best for:** the same jobs as GoldenGate (migrations, reporting copies,
+active-active, heterogeneous targets), for teams that prefer Quest's
+tooling or licensing.
+
+#### Other change-data-capture (CDC) tools
+
+Tools such as **Qlik Replicate**, **Fivetran HVR**, **Striim** and the
+open-source **Debezium** Oracle connector read changes from the redo
+logs (or LogMiner) and stream them to other systems.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Good for feeding data warehouses, data lakes, Kafka and analytics platforms in near real time. | **Not DR tools.** They're built to move data out, not to provide a standby that can take over. |
+| Many targets, often with simple setup and managed-service options. | Asynchronous, often with limits on data types and DDL. Debezium needs Kafka and its own operations skills. |
+| Debezium is free and open source. | Commercial tools are separately licensed. |
+
+#### Dbvisit StandBy
+
+A third-party product that builds and maintains a **physical standby
+without Data Guard**. It ships archived redo logs to the standby server
+and applies them, with automated switchover, failover and monitoring.
+Licensed from Dbvisit.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Works with **Standard Edition 2**, where Data Guard isn't available. That's its main reason to exist. | Ships whole archived logs, so the standby is behind by up to one log switch. Data loss on failover is typically minutes, controlled by `ARCHIVE_LAG_TARGET`. |
+| Automated graceful switchover, failover, gap resolution and monitoring, without writing your own scripts. | No real-time apply and no synchronous zero-data-loss mode. |
+| Much lower cost than moving to Enterprise Edition just for Data Guard. | A third-party product with its own release and support cycle. Check support for each new Oracle release. |
+| Same idea as a physical standby: a block-for-block copy of the whole database. | The standby can't be queried while it's applying logs (it can be opened read-only temporarily). |
+
+**Best for:** DR for Standard Edition 2 databases.
+
+#### Manual (scripted) standby
+
+A do-it-yourself physical standby: copy archived logs to the standby
+server with scripts (`rsync`, `scp`, RMAN), and apply them with
+`RECOVER STANDBY DATABASE` on a schedule. This is how standbys worked
+before Data Guard, and it's still allowed with Standard Edition 2.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| No extra software to buy. Works with SE2. (The standby server still needs its own database licenses, as with Data Guard.) | Everything is your scripts: shipping, applying, gap detection, alerting, switchover and failover. |
+| Simple to understand. | Data loss is up to one log switch plus the copy interval. Recovery is slow and manual. |
+| | Easy to break silently (a failed copy job, a full disk) and to discover only during a disaster. |
+| | No broker, no reinstate. After a failover, the old primary must be rebuilt. |
+
+#### Storage array replication
+
+The storage array copies disk blocks to a second array: for example
+**Dell SRDF**, **NetApp SnapMirror**, **HPE Remote Copy**, or **Pure
+Storage ActiveDR/ActiveCluster**. Synchronous or asynchronous, depending
+on distance and product.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Protects everything on the array: databases, application files, configuration. One tool for the whole site. | **Not database-aware:** copies corrupt blocks too, and can't check what it copies. |
+| Synchronous modes give zero data loss over short distances. | The target copy can't be opened while replication runs. Failover means promoting the storage, then crash recovery. |
+| Familiar to storage teams. Often already licensed with the array. | Ties you to one storage vendor at both sites. Higher network bandwidth needed (copies all block changes, not just redo). |
+| | Oracle licensing for the DR server and recovery time testing still need planning. |
+
+#### VM-level replication
+
+Hypervisor tools replicate whole VMs to another site: for example
+**VMware vSphere Replication / Site Recovery Manager**, **Zerto**, or
+cloud disaster-recovery services.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| Protects the whole server (OS, Oracle home, database) with one tool and a tested runbook. | Usually crash-consistent only: the database recovers as if the power had failed. |
+| Easy failover testing in an isolated network. | RPO is typically seconds to minutes, and not database-aware (no corruption checks). |
+| Familiar to virtualization teams. | Oracle licensing on some hypervisors (for example VMware) can count far more hosts than the VM uses. Check your agreement. |
+
+#### RMAN backups (and the Zero Data Loss Recovery Appliance)
+
+Regular RMAN backups to disk, tape or object storage, restored when
+needed. Oracle's **Zero Data Loss Recovery Appliance** (ZDLRA) adds
+real-time redo transport to the backup appliance, so backups lose almost
+no data.
+
+| Advantages | Disadvantages |
+| --- | --- |
+| **Needed anyway:** the only option here that protects against logical errors, by restoring to a point in time. | Recovery takes hours for a large database: restore, then roll forward. |
+| Included with every edition. Cheap storage. | Data loss up to the last backed-up archived log (except with ZDLRA). |
+| ZDLRA gives near-zero data loss and validated backups. | ZDLRA is a costly engineered system. |
+
+**Best for:** every database, as the base layer. Data Guard and the other
+options reduce recovery time; backups protect against mistakes.
+
+#### Cloud-managed options
+
+Cloud databases with built-in standby or replication: for example
+**Oracle Autonomous Database with Autonomous Data Guard**, **Oracle Base
+Database Service with managed Data Guard**, and **Amazon RDS for Oracle
+Multi-AZ** (synchronous replication with automatic failover).
+
+| Advantages | Disadvantages |
+| --- | --- |
+| The provider builds, patches and monitors the standby. Failover is often one click or automatic. | Less control over versions, parameters and maintenance windows. |
+| No standby hardware to buy or manage. | Running cost, plus licensing rules (included or bring-your-own-license) that differ by provider. |
+| Several use Data Guard underneath, so the concepts in this guide still apply. | Moving large databases into or out of the cloud takes planning. |
+
+#### Summary comparison
+
+| Option | Separate copy of the data | Zero data loss possible | Typical recovery time | Second copy usable | Cross-version / non-Oracle | Licensing |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Data Guard** (this guide) | Yes | Yes (MaxAvailability) | Minutes | Mounted; read-only with Active Data Guard | No | EE on both servers (ADG extra) |
+| **Oracle RAC** | No (shared storage) | Yes (single copy) | Seconds | All nodes active | No | EE option, every node |
+| **RAC One Node** | No | Yes (single copy) | Minutes | — | No | EE option |
+| **Active/passive cluster** | No | Yes (single copy) | Minutes | No (idle) | No | Cluster software; passive node covered by the 10-day rule |
+| **Oracle GoldenGate** | Yes | No (async) | Minutes (app switch) | Yes, read-write | Yes | Separate, source and target |
+| **Quest SharePlex** | Yes | No (async) | Minutes (app switch) | Yes, read-write | Yes | Separate (Quest) |
+| **Other CDC tools** | Partial (selected data) | No | Not a DR tool | Yes | Yes | Varies; Debezium free |
+| **Dbvisit StandBy** | Yes | No (log-switch based) | Minutes | Read-only when paused | No | Dbvisit, plus SE2 or EE on both servers |
+| **Manual standby** | Yes | No | Tens of minutes or more | No | No | SE2 or EE on both servers |
+| **Storage replication** | Yes (block copy) | Yes (sync mode, short distance) | Minutes to hours | No | n/a | Storage vendor |
+| **VM replication** | Yes (VM copy) | Usually no | Minutes | No | n/a | Hypervisor / DR vendor |
+| **RMAN backups** | Yes (backup) | No (except ZDLRA) | Hours | No | n/a | Included |
+| **Cloud-managed** | Yes | Depends on service | Minutes | Depends on service | No | Provider pricing |
+
+#### Choosing
+
+- **Need DR for Oracle Enterprise Edition with little or no data loss
+  and fast, simple role changes?** Data Guard (this guide).
+- **Need to survive server failures within a site, or scale out?** RAC,
+  usually **plus** Data Guard for site and storage protection.
+- **Running Standard Edition 2?** Dbvisit StandBy, a manual standby, or
+  an active/passive cluster. Data Guard isn't available.
+- **Need active-active, a subset of the data, different versions or
+  platforms, or a near-zero-downtime migration?** GoldenGate or SharePlex,
+  often running **alongside** Data Guard.
+- **Need to feed analytics or streaming platforms?** A CDC tool, not a DR
+  solution.
+- **Already protect everything at the storage or VM layer?** That covers
+  site loss, but not corruption. Many sites still add Data Guard for the
+  database.
+- **Whatever you choose:** keep RMAN backups. None of these options
+  protects against a mistake that is faithfully copied to every replica.
+
+### Oracle documentation (26ai)
+
+Commands, parameters and licensing in this guide were checked against the
+Oracle AI Database 26ai books on the [Administration](https://docs.oracle.com/en/database/oracle/oracle-database/26/administration.html)
+and [Install](https://docs.oracle.com/en/database/oracle/oracle-database/26/install.html) pages. When something here and the
+documentation disagree, the documentation wins.
+
+| Book | Used for |
+| --- | --- |
+| [Data Guard Concepts and Administration](https://docs.oracle.com/en/database/oracle/oracle-database/26/sbydb/index.html) | Physical standby concepts, redo transport, standby redo logs, role transitions |
+| [Data Guard Broker](https://docs.oracle.com/en/database/oracle/oracle-database/26/dgbkr/index.html) | `DGMGRL` commands, broker properties, Fast-Start Failover, the observer |
+| [Oracle AI Database Installation Guide for Linux](https://docs.oracle.com/en/database/oracle/oracle-database/26/ladbi/index.html) | Supported Oracle Linux versions, the preinstall RPM, software-only install |
+| [Database Administrator's Guide](https://docs.oracle.com/en/database/oracle/oracle-database/26/admin/index.html) | Instances, parameter files, password files, Oracle Managed Files |
+| [Multitenant Administrator's Guide](https://docs.oracle.com/en/database/oracle/oracle-database/26/multi/index.html) | CDB and PDB administration, PDB saved state |
+| [Backup and Recovery User's Guide](https://docs.oracle.com/en/database/oracle/oracle-database/26/bradv/index.html) and [Reference](https://docs.oracle.com/en/database/oracle/oracle-database/26/rcmrf/index.html) | RMAN `DUPLICATE`, deletion policy, Flashback Database |
+| [Database Net Services Administrator's Guide](https://docs.oracle.com/en/database/oracle/oracle-database/26/netag/index.html) and [Reference](https://docs.oracle.com/en/database/oracle/oracle-database/26/netrf/index.html) | `listener.ora`, `tnsnames.ora`, static service registration |
+| [Database Reference](https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/index.html) | Initialization parameters and `V$` views |
+| [High Availability Best Practices and Overview](https://docs.oracle.com/en/database/oracle/oracle-database/26/haovw/index.html) | Oracle's Maximum Availability Architecture (MAA) recommendations |
+| [Database Licensing Information User Manual](https://docs.oracle.com/en/database/oracle/oracle-database/26/dblic/index.html) | Which Data Guard features are in Enterprise Edition and which need Active Data Guard |
+| [Database Release Notes](https://docs.oracle.com/en/database/oracle/oracle-database/26/rnrdm/index.html) | Known issues for each 23.26.x RU |
+
+### Reference lab layout
+
+Every command in this guide assumes these values. If your environment
+differs, substitute your names and addresses for these first, then adapt
+the commands.
+
+| Item | Value |
+| --- | --- |
+| Primary server | `prod.dg.lab` — 192.168.200.11 |
+| Standby server | `prod2.dg.lab` — 192.168.200.12 |
+| OS | Oracle Linux 9 on KVM/QEMU/libvirt |
+| VM size (each) | 32 GB RAM, 8 vCPU, 16 GB swap |
+| Database | `proddb` — CDB with one PDB, `pdb1` |
+| Memory | SGA 16 GB; PGA target 4 GB, limit 8 GB |
+| Oracle release | Oracle AI Database 26ai (RU 23.26.x), Enterprise Edition |
+
+### Conventions
+
+Each command block is labelled with where it runs and as whom:
+
+| Prompt | Runs on | As |
+| --- | --- | --- |
+| `host$` | The KVM host (your workstation or hypervisor) | your user |
+| `root#` | The named VM (`prod` or `prod2`) | `root` |
+| `oracle$` | The named VM (`prod` or `prod2`) | `oracle` |
+| `SQL>` | The named database, via `sqlplus / as sysdba` | `SYS` |
+| `DGMGRL>` | Either server, connected to the broker | `SYS` |
+
+Running a correct command on the wrong server is one of the most common
+lab mistakes — check the label before you paste.
+
+Each step also carries a short **Why** note. Read them: they explain the
+failure the step prevents, which is what you will need when your
+environment doesn't match the lab exactly.
+
+### How the guide is organized
+
+1. **Requirements** — host, VM, OS, network and database prerequisites.
+2. **Build the VMs** — create and configure `prod` and `prod2` on KVM.
+3. **Install Oracle software** — on both servers.
+4. **Create the primary database** — `proddb` on `prod`.
+5. **Prepare the primary for Data Guard** — archivelog, force logging,
+   standby redo logs, Flashback, Oracle Net.
+6. **Create the physical standby** — duplicate `proddb` onto `prod2`.
+7. **Configure the Data Guard Broker** — create and enable the
+   configuration.
+8. **Verify** — transport, apply lag, `VALIDATE DATABASE`.
+9. **Role changes** — switchover, failover, reinstate, and optional
+   Fast-Start Failover.
+
+---
+
+## 1. Requirements
+
+Check every item in this section before building anything. Most Data Guard
+build failures (RMAN duplicate hangs, `ORA-01017` between servers, a broker
+that won't enable, apply lag that never clears) are caused by a missed
+requirement, not a wrong command later on.
+
+### 1.1 KVM host
+
+| Item | Minimum | Recommended | Why |
+| --- | --- | --- | --- |
+| RAM | 72 GB | 96 GB+ | Two 32 GB guests (64 GB) plus the host OS. Overcommitting memory makes the guests swap, and Oracle with a swapping SGA looks like a hang. |
+| CPU | 8 cores / 16 threads, VT-x or AMD-V | 12+ cores | 16 vCPUs in total across the guests. Overcommit is OK for a lab, but redo apply on the standby is CPU-bound during catch-up. |
+| Free disk | 500 GB | 600 GB+ on SSD/NVMe | Two VMs × (OS + software + datafiles + recovery area). Redo write latency on slow disks shows up directly as commit time and apply lag. |
+| Virtualization | `libvirtd`, `qemu-kvm`, `virt-install` | — | Used to create and manage the two guests. |
+| Network | One libvirt network for 192.168.200.0/24 | NAT or routed, with DHCP turned off or with static reservations | Both VMs must keep the same address forever. Listener entries, `tnsnames.ora` and the broker all depend on it. |
+
+Verify:
+
+```bash
+host$ grep -cE 'vmx|svm' /proc/cpuinfo        # > 0 = hardware virtualization present
+host$ free -g                                  # total RAM
+host$ virt-host-validate qemu                  # all checks PASS (IOMMU WARN is fine)
+host$ virsh net-list --all                     # the lab network exists and is active
+host$ df -h /var/lib/libvirt/images            # free space for the VM disks
+```
+
+### 1.2 Virtual machines (each server)
+
+| Item | `prod.dg.lab` | `prod2.dg.lab` |
+| --- | --- | --- |
+| Role | Primary | Physical standby |
+| IP address | 192.168.200.11 | 192.168.200.12 |
+| vCPU / RAM / swap | 8 / 32 GB / 16 GB | 8 / 32 GB / 16 GB |
+| OS | Oracle Linux 9.2 or later with UEK 7 (9.6 or later with UEK 8 from RU 23.26.2); use the latest update | same |
+| Disk 1: OS (`/`) | 50 GB | 50 GB |
+| Disk 2: software (`/u01`) | 50 GB | 50 GB |
+| Disk 3: datafiles (`/u02/oradata`) | 100 GB | 100 GB |
+| Disk 4: recovery area (`/u03/fra`) | 100 GB | 100 GB |
+
+**Why identical VMs:** the standby has to be able to take over the primary's
+workload after a role change. A smaller standby works fine until the day you
+actually fail over to it.
+
+**Why separate disks:** putting archived redo logs and Flashback logs in
+their own recovery area means a full recovery area can't fill the datafile
+filesystem, and the reverse. A full recovery area is the most common reason
+a lab primary stops (`ORA-00257` / `ORA-19809`).
+
+Verify (both servers):
+
+```bash
+root# cat /etc/oracle-release                  # Oracle Linux Server release 9.x
+root# uname -r                                 # ...el9uek... = UEK kernel
+root# nproc; free -g; swapon --show            # 8 CPUs, ~32 GB RAM, 16 GB swap
+root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the sizes above
+```
+
+### 1.3 Operating system configuration (both servers)
+
+| Requirement | How | Why |
+| --- | --- | --- |
+| Oracle preinstall package | `dnf install oracle-ai-database-preinstall-26ai` (the 26ai name in the Installation Guide for Linux, for Oracle Linux 8, 9 and 10) | Creates the `oracle` user and its groups and sets kernel parameters and shell limits. Doing this by hand is where subtle differences between the two servers creep in. |
+| Same `oracle` UID/GID on both | Check `id oracle` on both servers | Keeps file ownership the same if you ever copy files or share storage between them. |
+| Name resolution | `/etc/hosts` on both servers lists both servers' FQDN and short name | Redo transport and the broker connect by hostname. If DNS is missing or wrong, you get `ORA-12154`/`ORA-12545`, and the error appears on only one side. |
+| Fixed hostname | `hostnamectl set-hostname prod.dg.lab` (and `prod2.dg.lab` on the standby) | The listener and the database record the hostname. If it changes, static registration breaks. |
+| Time sync | `chronyd` enabled and synchronized | Apply lag and transport lag are computed from timestamps. Clock drift shows up as phantom lag and confuses Fast-Start Failover. |
+| Firewall | `firewall-cmd --permanent --add-port=1521/tcp && firewall-cmd --reload` | Redo transport, RMAN duplicate, the broker and the observer all go through the listener on port 1521. |
+| HugePages | `vm.nr_hugepages = 8250` in `/etc/sysctl.d/99-oracle-hugepages.conf` | A 16 GB SGA needs 8192 × 2 MB pages, plus a little extra. Without HugePages, the page tables for a 16 GB SGA waste memory on a 32 GB VM and add CPU overhead. |
+| Transparent HugePages off | `transparent_hugepage=never` on the kernel command line | Oracle recommends it. THP causes latency spikes and memory fragmentation for the SGA. |
+| SELinux | Either `enforcing` (default) or `permissive`, but the same on both servers | The database runs under enforcing on OL9. Keeping both servers the same avoids failures that happen on one side only. |
+
+**Memory budget warning:** SGA 16 GB (in HugePages, never swapped) +
+`PGA_AGGREGATE_LIMIT` 8 GB = 24 GB of a 32 GB VM (75%). That leaves about
+8 GB for the OS page cache, the listener, server processes and RMAN —
+enough for the lab. Don't push the SGA higher without adding RAM: if the
+SGA plus the PGA limit approaches total memory, the VM starts swapping
+under load. If you change the SGA, set `vm.nr_hugepages` to
+(SGA in MB / 2) + about 50.
+
+Verify (both servers):
+
+```bash
+root# id oracle                                         # same uid/gid on both
+root# getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
+root# ping -c2 prod2.dg.lab                             # run on prod; reverse on prod2
+root# chronyc tracking | grep -E 'Leap|System time'     # Leap status: Normal
+root# firewall-cmd --list-ports                         # contains 1521/tcp
+root# grep -i huge /proc/meminfo                        # HugePages_Total: 8250
+root# cat /sys/kernel/mm/transparent_hugepage/enabled   # [never]
+root# getenforce
+```
+
+### 1.4 Oracle software (both servers)
+
+| Requirement | Value | Why |
+| --- | --- | --- |
+| Edition | Enterprise Edition | Data Guard isn't available in Standard Edition 2. |
+| Release | Oracle AI Database 26ai, **the same RU (23.26.x) on both servers** | Redo apply requires matching binaries. A standby on a different RU can fail to apply redo or behave unpredictably after a switchover. |
+| `ORACLE_BASE` | `/u01/app/oracle` | Same path on both servers |
+| `ORACLE_HOME` | `/u01/app/oracle/product/26ai/dbhome_1` | **Same path on both servers.** Init parameters, the password file location and the broker all assume it. |
+| Installation | Software only on `prod2`. No database is created there. | RMAN `DUPLICATE` builds the standby database. Running DBCA on the standby just creates something you have to delete. |
+
+Verify (both servers):
+
+```bash
+oracle$ $ORACLE_HOME/OPatch/opatch lspatches   # identical output on prod and prod2
+oracle$ sqlplus -v                             # identical version string
+```
+
+### 1.5 Database requirements
+
+These are configured in sections 4–6. They are listed here so you know up
+front what the primary must have before a standby can exist.
+
+| Requirement | Lab value | Why |
+| --- | --- | --- |
+| `DB_NAME` | `proddb` on both | A physical standby is the same database. `DB_NAME` and DBID must match. |
+| `DB_UNIQUE_NAME` | `proddb` (prod), `proddb_stby` (prod2) | The broker, `LOG_ARCHIVE_CONFIG` and redo transport tell the two databases apart by this name. If they're the same, nothing can route redo. |
+| `ARCHIVELOG` mode | On | Redo is only kept and shipped if it's archived. |
+| `FORCE LOGGING` | On | Stops `NOLOGGING` operations from creating changes that never reach the standby (they show up later as `ORA-01578`/`ORA-26040` on the standby). |
+| Flashback Database | On, on both | Lets you reinstate the old primary after a failover without rebuilding it. Also lets you undo logical mistakes on either side. |
+| Standby redo logs | Same size as the online redo logs; at least as many groups as the online redo log per thread (this lab adds one more); on **both** servers | Needed for real-time apply and `SYNC` transport. Creating them on the primary too means it's ready to become a standby after a switchover. |
+| Password file | Copied from primary to standby (same file; don't re-create it) | Redo transport authenticates as `SYS` with the password file. A mismatch gives `ORA-01017` / `ORA-16191`. |
+| Recovery area | `DB_RECOVERY_FILE_DEST=/u03/fra`, size about 90 GB | Holds archived logs, Flashback logs and backups, and Data Guard deletes archived logs from it automatically once they're applied. |
+| Static listener registration | `proddb_DGMGRL` on prod, `proddb_stby_DGMGRL` on prod2 | RMAN duplicate has to connect to a standby instance that's only in `NOMOUNT`, and the broker has to restart instances during a switchover. Dynamic registration can't do either. |
+| `STANDBY_FILE_MANAGEMENT` | `AUTO` | Datafiles added on the primary are created on the standby automatically, so apply doesn't stop. |
+| `COMPATIBLE` | Same on both, and never higher on the standby | A mismatch can stop redo apply. |
+| CDB / PDB | `proddb` CDB with `pdb1` | Data Guard works at the CDB level. All PDBs are protected together. |
+
+### 1.6 Licensing
+
+This is the usual reading of Oracle's published policies (*Licensing Data
+Recovery Environments* and the *Partitioning Policy*), not legal advice.
+Your Oracle agreement is what applies, and the rules change, so check the
+current documents with Oracle or a licensing specialist before you protect
+production data.
+
+- **There's no separate Data Guard license.** Data Guard is a feature of
+  Enterprise Edition (EE), and the standby is licensed as Enterprise Edition,
+  the same product as the primary. Each server needs its own set of
+  Enterprise Edition licenses, counted on that server. The only Data Guard
+  item priced separately is the **Active Data Guard** option (below), and
+  only if you use it.
+- **The standby server needs its own full license, from the day it's
+  built.** A standby that receives and applies redo is an installed, running
+  database, even if it's never opened. It needs the same edition, license
+  metric and options as the primary. There's no "license it only after a
+  failover" arrangement for Data Guard.
+- **The "10-day rule" doesn't cover Data Guard.** That rule lets an
+  unlicensed server run the database for up to 10 separate days a year, but
+  only in a **failover cluster with shared storage**, where the second node
+  runs the database only after the first one fails. Data Guard standbys,
+  scripted (manual) standbys and storage mirroring don't qualify.
+- **License the standby at its own size.** Processor licenses are counted
+  on the standby server's cores, so a smaller standby needs fewer licenses,
+  at the cost of running slower after a role change. On virtual machines,
+  Oracle counts every core of the physical host unless the setup is on its
+  approved hard-partitioning list (for example, Oracle Linux KVM with pinned
+  CPUs). A plain libvirt/KVM host like this lab's usually counts in full.
+- **What's included once both servers are licensed for Enterprise
+  Edition:** Data Guard (Redo Apply, the broker, switchover, failover,
+  Fast-Start Failover), snapshot standby, and RMAN backups taken on the
+  standby. None of these needs an extra option. The 26ai *Database
+  Licensing Information User Manual* lists "Oracle Data Guard-Redo Apply"
+  and "Oracle Data Guard-Snapshot Standby" as included in Enterprise
+  Edition and not available in Standard Edition 2.
+- **Active Data Guard** is a separately licensed option, needed on the
+  primary **and** every standby. It's needed to open the standby read-only
+  *while* redo is being applied, and for DML redirection, far sync
+  instances, real-time cascading standbys and automatic block repair. The
+  licensing manual lists it as an extra-cost option whose license is
+  included with Oracle GoldenGate. This guide keeps the standby in
+  `MOUNT` during apply, so Active Data Guard isn't needed. Places where an
+  Active Data Guard feature would apply are marked.
+- **Flashback Database** and **Diagnostics/Tuning Packs** follow your
+  normal Enterprise Edition entitlements. In a lab, set
+  `CONTROL_MANAGEMENT_PACK_ACCESS` to match what you're licensed for.
+- **Ways to lower the cost of DR:** a smaller, fully licensed standby; a
+  failover cluster that can use the 10-day rule (one site only, shared
+  storage); backups with a tested restore plan (no standby licenses, but
+  hours to recover); or a cloud service whose price includes the database
+  license and standby.
+- **This lab:** building it on your own machines to learn is covered by
+  Oracle's developer (OTN) license, which allows non-production
+  development, testing and prototyping. The rules above apply once a
+  standby protects production data.
+
+### 1.7 Tools used in this guide
+
+| Tool | Runs on | What it's for |
+| --- | --- | --- |
+| `virt-install`, `virsh` | host | Create, start, stop, snapshot and inspect the VMs and the libvirt network. |
+| `dnf` | VMs (`root`) | Install the preinstall package and OS updates. |
+| `hostnamectl`, `chronyc`, `firewall-cmd`, `sysctl` | VMs (`root`) | Set the hostname, time sync, firewall ports and kernel/HugePages settings. |
+| `runInstaller` | VMs (`oracle`) | Install the 26ai database software (software-only). |
+| `opatch` | VMs (`oracle`) | Confirm both homes have the same RU and patches. |
+| `dbca` | prod (`oracle`) | Create the primary database `proddb`. |
+| `netca` / hand-edited `listener.ora`, `tnsnames.ora` | both | Configure the listener (including static entries) and connect identifiers. |
+| `lsnrctl` | both | Start the listener and confirm that services are registered. |
+| `tnsping` | both | Check that each server can reach the other's listener. |
+| `orapwd` | prod | Create and manage the password file (which is then copied to prod2). |
+| `sqlplus` | both | Set parameters, enable archivelog and force logging, create standby redo logs, query `V$` views. |
+| `rman` | prod2 → both | `DUPLICATE TARGET DATABASE FOR STANDBY FROM ACTIVE DATABASE` to build the standby over the network. |
+| `dgmgrl` | either | Create and manage the broker configuration, validate it, switch over, fail over, reinstate, and run the observer. |
+| `adrci` / alert log | both | Find the **first** error in time order when something goes wrong. |
+
+---
+
+## 2. Build the VMs
+
+This section creates the lab network and both VMs, then applies all of the
+OS requirements from section 1.3. Both VMs are installed from the **same
+kickstart file**, with only the hostname and IP address changed.
+
+**Why kickstart and not cloning or clicking through the installer:** a
+cloned VM keeps the original's `machine-id`, SSH host keys and (unless you
+change it) MAC address, and an install done by hand differs in small ways
+you won't notice until something fails on one server only. Installing both
+VMs from one kickstart file gives two identical servers and can be repeated
+in about ten minutes when you want to rebuild.
+
+The `host$` commands assume a Linux KVM host with libvirt (Oracle Linux,
+RHEL, Fedora; package names differ slightly on Debian/Ubuntu) and a user in
+the `libvirt` group. Commands that change system state use `sudo`.
+
+### 2.1 Create the lab network
+
+The network `dglab` gives the lab its own 192.168.200.0/24 subnet with NAT
+to the outside (needed for `dnf`), and has libvirt's DNS answer for both
+hostnames. There is **no DHCP**: the kickstart sets static addresses.
+
+```bash
+host$ cat > dglab.xml <<'XML'
+<network>
+  <name>dglab</name>
+  <forward mode='nat'/>
+  <bridge name='virbr-dg' stp='on' delay='0'/>
+  <domain name='dg.lab' localOnly='yes'/>
+  <dns>
+    <host ip='192.168.200.11'><hostname>prod.dg.lab</hostname><hostname>prod</hostname></host>
+    <host ip='192.168.200.12'><hostname>prod2.dg.lab</hostname><hostname>prod2</hostname></host>
+  </dns>
+  <ip address='192.168.200.1' netmask='255.255.255.0'/>
+</network>
+XML
+host$ sudo virsh net-define dglab.xml
+host$ sudo virsh net-autostart dglab
+host$ sudo virsh net-start dglab
+```
+
+**Why static addresses and no DHCP:** listener entries, `tnsnames.ora`,
+`LOG_ARCHIVE_DEST_n` and the broker all point at these addresses. A DHCP
+lease that changes after a host reboot breaks redo transport.
+
+**Why `localOnly='yes'`:** queries for `*.dg.lab` are answered locally and
+never forwarded upstream, so a lookup can't leak out or come back with a
+wrong answer.
+
+Optionally, add the two servers to the **host's** `/etc/hosts` so you can
+`ssh oracle@prod` from the host:
+
+```bash
+host$ echo '192.168.200.11 prod.dg.lab prod
+192.168.200.12 prod2.dg.lab prod2' | sudo tee -a /etc/hosts
+```
+
+Verify:
+
+```bash
+host$ sudo virsh net-list --all                # dglab  active  yes (autostart)
+host$ ip -4 addr show virbr-dg                 # inet 192.168.200.1/24
+```
+
+### 2.2 Get the Oracle Linux 9 installation ISO
+
+Download the latest **Oracle Linux 9 x86_64 full DVD ISO** (for example
+`OracleLinux-R9-U<n>-x86_64-dvd.iso`) from Oracle's Oracle Linux ISO
+download page, and put it in libvirt's image directory:
+
+```bash
+host$ sudo mkdir -p /var/lib/libvirt/images/iso
+host$ sudo mv ~/Downloads/OracleLinux-R9-U*-x86_64-dvd.iso /var/lib/libvirt/images/iso/OL9.iso
+host$ sha256sum /var/lib/libvirt/images/iso/OL9.iso   # compare with the checksum on the download page
+```
+
+**Why `/var/lib/libvirt/images`:** the `qemu` process must be able to
+read the ISO. Files in your home directory are often blocked by
+permissions or by SELinux labels, which gives a confusing "cannot access
+storage file" error.
+
+### 2.3 Write the kickstart file
+
+Generate a hash for the root password. **Don't put a plain-text password
+in the file.**
+
+```bash
+host$ openssl passwd -6                       # type the root password twice; copy the $6$... output
+```
+
+Create `ks-prod.cfg`, replacing `REPLACE_WITH_HASH` with that output:
+
+```bash
+host$ cat > ks-prod.cfg <<'KS'
+# Oracle Data Guard 26ai lab - Oracle Linux 9 kickstart (prod.dg.lab)
+text
+skipx
+firstboot --disable
+reboot
+
+lang en_US.UTF-8
+keyboard us
+timezone Etc/UTC --utc
+
+rootpw --iscrypted REPLACE_WITH_HASH
+
+network --device=link --bootproto=static --ip=192.168.200.11 --netmask=255.255.255.0 --gateway=192.168.200.1 --nameserver=192.168.200.1 --hostname=prod.dg.lab --activate
+
+selinux --enforcing
+firewall --enabled --service=ssh --port=1521:tcp
+services --enabled=chronyd
+
+# Disks: vda = OS + swap, vdb = /u01, vdc = /u02/oradata, vdd = /u03/fra
+ignoredisk --only-use=vda,vdb,vdc,vdd
+clearpart --all --initlabel --drives=vda,vdb,vdc,vdd
+bootloader --boot-drive=vda --append="transparent_hugepage=never"
+reqpart --add-boot
+part pv.01 --size=1 --grow --ondisk=vda
+volgroup ol pv.01
+logvol swap --vgname=ol --name=swap --size=16384
+logvol /    --vgname=ol --name=root --size=1 --grow --fstype=xfs
+part /u01         --fstype=xfs --size=1 --grow --ondisk=vdb
+part /u02/oradata --fstype=xfs --size=1 --grow --ondisk=vdc
+part /u03/fra     --fstype=xfs --size=1 --grow --ondisk=vdd
+
+%packages
+@^minimal-environment
+chrony
+bind-utils
+net-tools
+tar
+unzip
+wget
+vim-enhanced
+sysstat
+%end
+KS
+```
+
+Make the `prod2` version by changing only the hostname and the IP address:
+
+```bash
+host$ sed -e 's/prod\.dg\.lab/prod2.dg.lab/g' \
+          -e 's/192\.168\.200\.11/192.168.200.12/' ks-prod.cfg > ks-prod2.cfg
+host$ diff ks-prod.cfg ks-prod2.cfg           # exactly 2 lines differ: the comment and the network line
+```
+
+**Why these choices:**
+
+| Kickstart line | Why |
+| --- | --- |
+| `timezone Etc/UTC --utc` | Both servers use the same zone. Mixed time zones make alert-log timestamps hard to line up when you're looking for the *first* error. |
+| `firewall ... --port=1521:tcp` | Opens the listener port at install time (requirement 1.3). |
+| `services --enabled=chronyd` | Time sync starts at first boot (requirement 1.3). |
+| `bootloader --append="transparent_hugepage=never"` | Turns THP off from the first boot (requirement 1.3). |
+| `logvol swap ... --size=16384` | 16 GB swap, as in the reference layout. |
+| One filesystem per data disk | Keeps the recovery area apart from the datafiles (section 1.2). |
+| `reqpart --add-boot` | Adds the boot partitions the firmware needs (BIOS or UEFI) plus `/boot`, so the same file works either way. |
+
+Optionally, validate the syntax:
+
+```bash
+host$ sudo dnf -y install pykickstart && ksvalidator ks-prod.cfg && ksvalidator ks-prod2.cfg
+```
+
+### 2.4 Create and install the VMs
+
+Find the OS variant name your `virt-install` knows:
+
+```bash
+host$ osinfo-query os | grep -iE 'ol9|oraclelinux9'   # use ol9.0 if listed; otherwise rhel9.0
+```
+
+Install **prod**:
+
+```bash
+host$ sudo virt-install \
+  --name prod \
+  --memory 32768 --vcpus 8 --cpu host-passthrough \
+  --os-variant ol9.0 \
+  --disk path=/var/lib/libvirt/images/prod-os.qcow2,size=50,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod-u01.qcow2,size=50,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod-u02.qcow2,size=100,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod-u03.qcow2,size=100,format=qcow2,bus=virtio,cache=none,io=native \
+  --network network=dglab,mac=52:54:00:c8:00:11,model=virtio \
+  --location /var/lib/libvirt/images/iso/OL9.iso \
+  --initrd-inject ks-prod.cfg \
+  --extra-args "inst.ks=file:/ks-prod.cfg console=ttyS0,115200n8" \
+  --graphics none --console pty,target_type=serial
+```
+
+The installer runs in your terminal and reboots the VM when it finishes.
+Press `Ctrl+]` to detach from the console at any time. Then install
+**prod2** the same way, using `prod2` in the name and disk paths,
+`mac=...:12` and `ks-prod2.cfg`:
+
+```bash
+host$ sudo virt-install \
+  --name prod2 \
+  --memory 32768 --vcpus 8 --cpu host-passthrough \
+  --os-variant ol9.0 \
+  --disk path=/var/lib/libvirt/images/prod2-os.qcow2,size=50,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod2-u01.qcow2,size=50,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod2-u02.qcow2,size=100,format=qcow2,bus=virtio,cache=none,io=native \
+  --disk path=/var/lib/libvirt/images/prod2-u03.qcow2,size=100,format=qcow2,bus=virtio,cache=none,io=native \
+  --network network=dglab,mac=52:54:00:c8:00:12,model=virtio \
+  --location /var/lib/libvirt/images/iso/OL9.iso \
+  --initrd-inject ks-prod2.cfg \
+  --extra-args "inst.ks=file:/ks-prod2.cfg console=ttyS0,115200n8" \
+  --graphics none --console pty,target_type=serial
+```
+
+**Why these options:**
+
+| Option | Why |
+| --- | --- |
+| `--cpu host-passthrough` | The guests see the host's real CPU features. That's faster than a generic model, and the Oracle installer's CPU checks see a real CPU. |
+| `bus=virtio,cache=none,io=native` | Paravirtual disks with no host page cache and native async I/O. Redo writes reach the disk without being double-buffered, so commit and apply times are realistic and a host crash can't lose redo the guest thinks was written. |
+| Fixed `mac=` | Keeps the interface identity stable across rebuilds and makes it easy to tell which VM is which in `virsh domiflist`. |
+| `console=ttyS0` + `--graphics none` | You can watch and drive the install from a plain terminal, and `virsh console` works afterwards. |
+
+Start both VMs automatically when the host boots:
+
+```bash
+host$ sudo virsh autostart prod
+host$ sudo virsh autostart prod2
+```
+
+Verify:
+
+```bash
+host$ sudo virsh list --all                    # prod and prod2: running
+host$ sudo virsh domblklist prod               # vda vdb vdc vdd -> the four prod-*.qcow2 files
+host$ ping -c2 prod.dg.lab && ping -c2 prod2.dg.lab
+host$ ssh root@prod.dg.lab hostname            # prod.dg.lab
+host$ ssh root@prod2.dg.lab hostname           # prod2.dg.lab
+```
+
+### 2.5 Configure the OS on both servers
+
+Run **every** step in this section on **prod and on prod2**. Steps that
+differ between the two servers say so.
+
+**Step 1: update the OS and install the Oracle preinstall package.**
+
+```bash
+root# dnf -y update
+root# dnf -y install oracle-ai-database-preinstall-26ai
+root# reboot
+```
+
+*Why:* the preinstall package creates `oracle`, `oinstall`, `dba`,
+`oper`, `backupdba`, `dgdba`, `kmdba` and `racdba`, and sets the kernel
+parameters and the `nofile`/`nproc`/`memlock` limits. Updating first means
+both servers run the same UEK kernel and package versions. The reboot
+loads the new kernel.
+
+**Step 2: add both servers to `/etc/hosts`.**
+
+```bash
+root# cat >> /etc/hosts <<'EOF2'
+192.168.200.11  prod.dg.lab   prod
+192.168.200.12  prod2.dg.lab  prod2
+EOF2
+```
+
+*Why:* libvirt's DNS already resolves these names, but `/etc/hosts` keeps
+resolution working even if the `dglab` network or its `dnsmasq` is
+restarted. You don't want a name lookup failure to stop redo transport.
+
+**Step 3: configure HugePages for the 16 GB SGA.**
+
+```bash
+root# cat > /etc/sysctl.d/99-oracle-hugepages.conf <<'EOF2'
+# 16 GB SGA / 2 MB pages = 8192, plus headroom
+vm.nr_hugepages = 8250
+EOF2
+root# sysctl --system
+root# grep HugePages_Total /proc/meminfo       # 8250; if lower, reboot so the pages are allocated at boot
+```
+
+*Why:* a 16 GB SGA in 4 KB pages needs millions of page-table entries for
+each Oracle process. HugePages cut that overhead and can never be swapped
+out. If `HugePages_Total` is below 8250 after `sysctl`, memory is already
+too fragmented to find enough free 2 MB blocks, and a reboot fixes it.
+
+**Step 4: create the Oracle directories.**
+
+```bash
+root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
+root# chown -R oracle:oinstall /u01 /u02 /u03
+root# chmod -R 775 /u01 /u02 /u03
+root# passwd oracle                            # set the oracle OS password
+```
+
+*Why:* the installer, DBCA and RMAN duplicate all expect these paths to
+exist and to be writable by `oracle`, **on both servers**. A missing
+`/u02/oradata` on prod2 is a common reason RMAN duplicate fails partway
+through.
+
+**Step 5: set up the `oracle` user's environment.** This step differs
+between servers: `ORACLE_SID` matches the database's `DB_UNIQUE_NAME`.
+
+On **prod**:
+
+```bash
+oracle$ cat >> ~/.bash_profile <<'EOF2'
+export ORACLE_BASE=/u01/app/oracle
+export ORACLE_HOME=$ORACLE_BASE/product/26ai/dbhome_1
+export ORACLE_SID=proddb
+export PATH=$ORACLE_HOME/bin:$ORACLE_HOME/OPatch:$PATH
+export NLS_DATE_FORMAT='YYYY-MM-DD HH24:MI:SS'
+umask 022
+EOF2
+```
+
+On **prod2**, use the same lines but set `ORACLE_SID=proddb_stby`.
+
+*Why:* `NLS_DATE_FORMAT` with seconds makes `V$ARCHIVED_LOG`,
+`V$DATAGUARD_STATS` and alert-log comparisons readable. A SID that
+matches `DB_UNIQUE_NAME` makes it obvious which side you're logged in
+to, which helps avoid running a command on the wrong server.
+
+**Step 6 (optional): SSH keys for `oracle` between the servers.**
+
+```bash
+oracle$ ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519      # on both servers
+oracle$ ssh-copy-id oracle@prod2.dg.lab                         # on prod
+oracle$ ssh-copy-id oracle@prod.dg.lab                          # on prod2
+```
+
+*Why:* Data Guard doesn't need SSH (it uses Oracle Net), but section 6
+copies the password file from prod to prod2. Passwordless `scp` makes that
+step, and copying it again later, quick.
+
+### 2.6 Verify both servers
+
+Run this on **prod and on prod2**. Every line must give the expected
+result before you continue to section 3.
+
+```bash
+root# hostname -f                                         # prod.dg.lab / prod2.dg.lab
+root# ip -4 -br addr                                      # 192.168.200.11 / .12
+root# getent hosts prod.dg.lab prod2.dg.lab               # both resolve
+root# ping -c2 prod2.dg.lab                               # on prod (use prod.dg.lab on prod2)
+root# df -h /u01 /u02/oradata /u03/fra                    # ~50 / ~100 / ~100 GB
+root# swapon --show                                       # 16G
+root# id oracle                                           # same uid/gid on both servers
+root# su - oracle -c 'ulimit -l'                          # memlock >= 16896000 KB (large enough for the 16 GB SGA)
+root# grep -E 'HugePages_(Total|Free)' /proc/meminfo      # Total 8250, Free 8250 (no database yet)
+root# cat /sys/kernel/mm/transparent_hugepage/enabled     # [never]
+root# chronyc tracking | grep -E 'Leap status'            # Normal
+root# firewall-cmd --list-ports                           # 1521/tcp
+root# getenforce                                          # Enforcing (same on both)
+root# ls -ld /u01/app/oracle /u02/oradata /u03/fra        # owned by oracle:oinstall
+root# su - oracle -c 'echo $ORACLE_SID'                   # proddb / proddb_stby
+```
+
+**Why check `memlock`:** if the `oracle` user can't lock at least the size
+of the SGA, the database ignores HugePages without any error and allocates
+the SGA in 4 KB pages. Everything still works, but it's slower and uses
+more memory, and you won't know why.
+
+### 2.7 Take a snapshot of the clean OS
+
+Shut down both VMs, snapshot them, and start them again:
+
+```bash
+host$ sudo virsh shutdown prod; sudo virsh shutdown prod2
+host$ sudo virsh list --all                               # wait until both show "shut off"
+host$ sudo virsh snapshot-create-as prod  os-ready "OL9 configured, no Oracle software"
+host$ sudo virsh snapshot-create-as prod2 os-ready "OL9 configured, no Oracle software"
+host$ sudo virsh start prod; sudo virsh start prod2
+```
+
+*Why:* if the software install or database creation goes wrong, you can
+go back to a clean, verified OS in seconds instead of reinstalling:
+
+```bash
+host$ sudo virsh snapshot-revert prod os-ready     # (VM must be shut off)
+```
+
+Verify:
+
+```bash
+host$ sudo virsh snapshot-list prod                # os-ready
+host$ sudo virsh snapshot-list prod2               # os-ready
+```
+
+Both servers are now ready for the Oracle software install in section 3.
+
+---
+
+## 3. Install the Oracle software
+
+Install the Oracle AI Database 26ai Enterprise Edition software,
+**software only**, on **both** servers. No database is created in this
+section. The primary is created in section 4 and the standby is built by
+RMAN in section 6.
+
+The install is identical on both servers and the two can run at the same
+time. Every step below says where it runs.
+
+**Why software-only on both servers:** the standby must run the *same
+binaries* as the primary (requirement 1.4). Installing both homes the same
+way, from the same image, with the same RU and the same response file, is
+the simplest way to guarantee that. A database created on prod2 by DBCA
+would only have to be deleted before RMAN could build the standby.
+
+**Why no Grid Infrastructure:** this lab runs single-instance databases on
+filesystems. The broker can restart instances itself during role changes
+(using the static listener entries from section 5), so Oracle Restart isn't
+needed. Add it later if you want automatic startup through Clusterware.
+
+### 3.1 Download the software (host)
+
+From Oracle Software Delivery Cloud or Oracle's database download page
+(you'll need an Oracle account and must accept the license yourself),
+download to the KVM host:
+
+| File | What it is |
+| --- | --- |
+| Oracle AI Database 26ai for Linux x86-64, **Enterprise Edition** image zip (`LINUX.X64_23xxxxx_db_home.zip` or similar) | The database home. It's an "image" install: you unzip it straight into `ORACLE_HOME`. |
+| Latest **OPatch** for 26ai, RU 23.26.x (patch 6880880) | The patching tool. The copy inside the image is often older than what new RUs need. |
+| *(Optional)* The latest **Database RU** for 23.26.x | Only if it's newer than the RU built into the image. Applied during install with `-applyRU`. |
+
+Note the exact file names. The commands below use `<DB_ZIP>`,
+`<OPATCH_ZIP>` and `<RU_ZIP>` for them.
+
+Verify:
+
+```bash
+host$ ls -lh <DB_ZIP> <OPATCH_ZIP>            # sizes match the download page
+host$ sha256sum <DB_ZIP> <OPATCH_ZIP>         # match the checksums on the download page
+```
+
+**Why check checksums:** a truncated zip unpacks without complaint and then
+fails halfway through `runInstaller` or `root.sh` with errors that point at
+everything except the download.
+
+### 3.2 Copy the software to both servers
+
+```bash
+oracle$ mkdir -p /u01/stage                    # on prod and on prod2
+host$ scp <DB_ZIP> <OPATCH_ZIP> oracle@prod.dg.lab:/u01/stage/
+host$ scp <DB_ZIP> <OPATCH_ZIP> oracle@prod2.dg.lab:/u01/stage/
+```
+
+If you downloaded an RU, copy `<RU_ZIP>` to both servers as well.
+
+Verify (on prod and on prod2):
+
+```bash
+oracle$ sha256sum /u01/stage/*.zip              # same values as on the host
+```
+
+### 3.3 Unzip the image into ORACLE_HOME (both servers)
+
+```bash
+oracle$ echo $ORACLE_HOME                       # /u01/app/oracle/product/26ai/dbhome_1
+oracle$ mkdir -p $ORACLE_HOME
+oracle$ cd $ORACLE_HOME
+oracle$ unzip -q /u01/stage/<DB_ZIP>
+```
+
+Replace the bundled OPatch with the latest one:
+
+```bash
+oracle$ mv $ORACLE_HOME/OPatch $ORACLE_HOME/OPatch.orig
+oracle$ unzip -q /u01/stage/<OPATCH_ZIP> -d $ORACLE_HOME
+oracle$ $ORACLE_HOME/OPatch/opatch version     # the new version, the same on both servers
+```
+
+*(Optional)* If you're applying a newer RU, unzip it to a staging
+directory now:
+
+```bash
+oracle$ mkdir -p /u01/stage/ru && unzip -q /u01/stage/<RU_ZIP> -d /u01/stage/ru
+oracle$ ls /u01/stage/ru                         # note the patch number directory, e.g. /u01/stage/ru/3xxxxxxx
+```
+
+*Why unzip as `oracle` into the final path:* an image install can't be
+relocated. The home is registered at the path where `runInstaller` runs.
+Unzipping as `root`, or to a temporary path and moving it afterwards,
+leaves files with the wrong owner or a home the installer refuses.
+
+### 3.4 Write the response file (both servers)
+
+Start from the template that ships with the image, so the parameter names
+match your exact release:
+
+```bash
+oracle$ cp $ORACLE_HOME/install/response/db_install.rsp ~/db_swonly.rsp
+oracle$ grep -vE '^\s*(#|$)' ~/db_swonly.rsp    # list the parameter names your template uses
+```
+
+Set these values. The names below are the 26ai names. If the `grep`
+above shows different names, set the matching ones instead.
+
+```bash
+oracle$ cd ~ && sed -i \
+  -e "s|^installOption=.*|installOption=INSTALL_DB_SWONLY|" \
+  -e "s|^UNIX_GROUP_NAME=.*|UNIX_GROUP_NAME=oinstall|" \
+  -e "s|^INVENTORY_LOCATION=.*|INVENTORY_LOCATION=/u01/app/oraInventory|" \
+  -e "s|^ORACLE_HOME=.*|ORACLE_HOME=$ORACLE_HOME|" \
+  -e "s|^ORACLE_BASE=.*|ORACLE_BASE=$ORACLE_BASE|" \
+  -e "s|^installEdition=.*|installEdition=EE|" \
+  -e "s|^OSDBA=.*|OSDBA=dba|" \
+  -e "s|^OSOPER=.*|OSOPER=oper|" \
+  -e "s|^OSBACKUPDBA=.*|OSBACKUPDBA=backupdba|" \
+  -e "s|^OSDGDBA=.*|OSDGDBA=dgdba|" \
+  -e "s|^OSKMDBA=.*|OSKMDBA=kmdba|" \
+  -e "s|^OSRACDBA=.*|OSRACDBA=racdba|" \
+  db_swonly.rsp
+```
+
+Verify (the output must be the same on both servers):
+
+```bash
+oracle$ grep -E '^(installOption|UNIX_GROUP_NAME|INVENTORY_LOCATION|ORACLE_HOME|ORACLE_BASE|installEdition|OS[A-Z]*DBA|OSOPER)=' ~/db_swonly.rsp
+```
+
+You should see **12 lines**, each with the value set above. If a line is
+missing, that parameter has a different name in your template. Fix it
+before installing, because the installer quietly uses a default for
+anything you don't set.
+
+**Why the `dgdba` group:** it's mapped to the `SYSDG` administrative
+privilege, which can run Data Guard and broker operations without full
+`SYSDBA`. Every group must be set the same way on both servers, because
+`SYSDG` and `SYSBACKUP` connections between the servers depend on it.
+
+### 3.5 Run the prerequisite checks (both servers)
+
+```bash
+oracle$ cd $ORACLE_HOME
+oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp
+```
+
+The result must be that all checks pass. **Fix every failed check before
+continuing. Don't use `-ignorePrereqFailure` to get past it.** Typical
+failures and where they're fixed:
+
+| Failed check | Fix |
+| --- | --- |
+| Kernel parameter / resource limit | The preinstall package isn't installed, or you haven't rebooted since installing it (section 2.5, step 1). |
+| Swap size | `swapon --show` must show 16 GB (section 2.3, kickstart `logvol swap`). |
+| Missing package | `dnf -y install <package>` as `root`, then run the check again. |
+| Hostname / `/etc/hosts` | The hostname must resolve to the server's own 192.168.200.x address (section 2.5, step 2). |
+| Directory not writable | `/u01` ownership (section 2.5, step 4). |
+
+### 3.6 Install the software (both servers)
+
+Without an RU:
+
+```bash
+oracle$ cd $ORACLE_HOME
+oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp
+```
+
+*(Optional)* With a newer RU, applied before the home is installed:
+
+```bash
+oracle$ cd $ORACLE_HOME
+oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp -applyRU /u01/stage/ru/<patch_number>
+```
+
+When the installer finishes, it lists the root scripts to run. Run them
+**as root, on the same server, in this order**:
+
+```bash
+root# /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
+root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+```
+
+**Why apply the RU during install:** `-applyRU` patches the home before
+it's registered and linked, so there's no separate `opatch apply` step to
+forget on one of the two servers. Both homes come out at exactly the same
+patch level, which is the thing Data Guard needs.
+
+**Why the root scripts matter:** `orainstRoot.sh` sets permissions on the
+central inventory and writes `/etc/oraInst.loc`. `root.sh` sets the
+setuid bits on the `oracle` binary and creates `/etc/oratab`. If you skip
+them, the database starts but some connections fail with `ORA-27140`
+/ permission errors, often only for OS users other than `oracle`.
+
+### 3.7 Verify both homes are identical
+
+On **each** server:
+
+```bash
+oracle$ cat /etc/oraInst.loc                    # inventory_loc=/u01/app/oraInventory, inst_group=oinstall
+oracle$ ls -l $ORACLE_HOME/bin/oracle            # -rwsr-s--x ... oracle oinstall  (setuid + setgid bits set)
+oracle$ sqlplus -v                               # SQL*Plus: Release 23.26.x ...
+oracle$ $ORACLE_HOME/OPatch/opatch lspatches     # list of applied patches
+oracle$ $ORACLE_HOME/bin/orabase                 # /u01/app/oracle
+```
+
+Then compare the two homes directly, **on prod**:
+
+```bash
+oracle$ diff <($ORACLE_HOME/OPatch/opatch lspatches) \
+             <(ssh oracle@prod2.dg.lab 'bash -lc "\$ORACLE_HOME/OPatch/opatch lspatches"') \
+        && echo "PATCH LEVELS MATCH"
+oracle$ diff <(sqlplus -v) \
+             <(ssh oracle@prod2.dg.lab 'bash -lc "sqlplus -v"') \
+        && echo "VERSIONS MATCH"
+```
+
+(This uses the SSH keys from section 2.5, step 6. Without them, run the
+commands on each server and compare the output by eye.)
+
+**Both must print `MATCH`.** If they don't, fix it now, while there's no
+database: it's much harder to fix a patch mismatch once redo is shipping
+between the servers.
+
+### 3.8 Clean up and snapshot
+
+Keep the zips on the host for rebuilds. Free the space on the VMs:
+
+```bash
+oracle$ rm -rf /u01/stage                        # on prod and on prod2
+oracle$ rm -rf $ORACLE_HOME/OPatch.orig
+```
+
+Snapshot both VMs so you can go back to "software installed, no database":
+
+```bash
+host$ sudo virsh shutdown prod; sudo virsh shutdown prod2
+host$ sudo virsh list --all                      # wait until both show "shut off"
+host$ sudo virsh snapshot-create-as prod  sw-ready "26ai software installed, no database"
+host$ sudo virsh snapshot-create-as prod2 sw-ready "26ai software installed, no database"
+host$ sudo virsh start prod; sudo virsh start prod2
+```
+
+Verify:
+
+```bash
+host$ sudo virsh snapshot-list prod              # os-ready, sw-ready
+host$ sudo virsh snapshot-list prod2             # os-ready, sw-ready
+```
+
+Both servers now have identical 26ai homes. Section 4 creates the primary
+database `proddb` on prod.
+
+---
+
+## 4. Create the primary database
+
+This section creates the container database `proddb` with one pluggable
+database, `pdb1`, on **prod only**. Nothing in this section runs on prod2.
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `DB_NAME` / SID / `DB_UNIQUE_NAME` | `proddb` | The standby will share `DB_NAME` and get its own `DB_UNIQUE_NAME` (`proddb_stby`). |
+| Container | CDB with one PDB, `pdb1` | Data Guard protects the whole CDB. |
+| Storage | Filesystem, Oracle Managed Files in `/u02/oradata` | With OMF on both servers, RMAN duplicate and `STANDBY_FILE_MANAGEMENT=AUTO` create standby datafiles automatically. You never need `DB_FILE_NAME_CONVERT`. |
+| Recovery area | `/u03/fra`, 90 GB | Archived logs, Flashback logs and backups, kept apart from the datafiles (section 1.2). |
+| Archivelog mode | On, from creation | Redo transport needs it. Turning it on at creation saves a restart later. |
+| Memory | SGA 16 GB, PGA target 4 GB, PGA limit 8 GB, `USE_LARGE_PAGES=ONLY` | Fits in the HugePages configured in section 2.5 (see below for why `ONLY`). |
+| Online redo logs | 3 groups × 1 GB | Large enough to avoid a log switch every few seconds under load. Standby redo logs (section 5) must be the same size. |
+| Character set | `AL32UTF8` / `AL16UTF16` | Oracle's recommended default. The standby inherits it, and it can't be changed easily later. |
+
+### 4.1 Before you start (prod)
+
+```bash
+oracle$ hostname -f                              # prod.dg.lab  <- wrong server? stop here
+oracle$ echo $ORACLE_SID $ORACLE_HOME            # proddb /u01/app/oracle/product/26ai/dbhome_1
+oracle$ df -h /u02/oradata /u03/fra              # both empty, ~100 GB free
+root#   grep -E 'HugePages_(Total|Free)' /proc/meminfo   # Total 8250, Free 8250
+```
+
+DBCA takes 15–30 minutes. Run it inside `tmux` so a dropped SSH session
+doesn't kill it:
+
+```bash
+root#   dnf -y install tmux                      # once
+oracle$ tmux new -s dbca                         # reattach later with: tmux attach -t dbca
+```
+
+### 4.2 Create the database with DBCA (prod)
+
+```bash
+oracle$ dbca -silent -createDatabase \
+  -templateName General_Purpose.dbc \
+  -gdbName proddb -sid proddb \
+  -createAsContainerDatabase true -numberOfPDBs 1 -pdbName pdb1 \
+  -databaseConfigType SINGLE \
+  -storageType FS -useOMF true \
+  -datafileDestination /u02/oradata \
+  -recoveryAreaDestination /u03/fra -recoveryAreaSize 92160 \
+  -enableArchive true \
+  -redoLogFileSize 1024 \
+  -characterSet AL32UTF8 -nationalCharacterSet AL16UTF16 \
+  -memoryMgmtType AUTO_SGA \
+  -initParams "db_unique_name=proddb,sga_target=16G,sga_max_size=16G,pga_aggregate_target=4G,pga_aggregate_limit=8G,use_large_pages=ONLY" \
+  -sampleSchema false -emConfiguration NONE
+```
+
+DBCA prompts for the `SYS`, `SYSTEM` and PDB admin passwords. Use a
+strong `SYS` password and write it down: section 6 needs it to connect
+from prod2.
+
+**Why the passwords aren't on the command line:** anything on the command
+line is visible in `ps` output to every user on the server and is saved
+in your shell history.
+
+**Why `USE_LARGE_PAGES=ONLY`:** with the default (`TRUE`), an instance
+that can't get enough HugePages falls back to 4 KB pages without any error
+and runs slower. With `ONLY`, it refuses to start (`ORA-27137` in the alert
+log), so a HugePages problem shows up immediately instead of as a
+mysterious slowdown weeks later. The standby gets the same setting, so the
+same check protects it after a role change.
+
+If DBCA fails, look at the **first** error in
+`$ORACLE_BASE/cfgtoollogs/dbca/proddb/` (and in the alert log, if the
+instance started). Fix that error, delete the partial database with
+`dbca -silent -deleteDatabase -sourceDB proddb`, and run DBCA again, or
+revert to the `sw-ready` snapshot.
+
+### 4.3 Open the PDB automatically (prod)
+
+```sql
+oracle$ sqlplus / as sysdba
+SQL> alter pluggable database pdb1 open;          -- no-op if it is already open
+SQL> alter pluggable database pdb1 save state;
+```
+
+**Why:** without a saved state, `pdb1` stays in `MOUNTED` after every
+restart of the CDB, and applications connecting to the `pdb1` service get
+`ORA-01109` or `ORA-12514`.
+
+### 4.4 Verify the database (prod)
+
+```sql
+SQL> set lines 200 pages 100
+SQL> col name for a10
+SQL> col db_unique_name for a15
+SQL> select name, db_unique_name, cdb, log_mode, open_mode, database_role,
+            force_logging, flashback_on
+     from v$database;
+```
+
+Expected: `PRODDB  proddb  YES  ARCHIVELOG  READ WRITE  PRIMARY  NO  NO`.
+(`FORCE_LOGGING` and `FLASHBACK_ON` are turned on in section 5.)
+
+```sql
+SQL> select con_id, name, open_mode, restricted from v$pdbs;
+     -- PDB$SEED READ ONLY; PDB1 READ WRITE, RESTRICTED NO
+
+SQL> show parameter db_create_file_dest           -- /u02/oradata
+SQL> show parameter db_recovery_file_dest         -- /u03/fra, size 90G
+SQL> show parameter sga_target                    -- 16G
+SQL> show parameter pga_aggregate                 -- target 4G, limit 8G
+SQL> show parameter use_large_pages               -- ONLY
+
+SQL> select group#, thread#, bytes/1024/1024 mb, members, status from v$log;
+     -- 3 groups, 1024 MB each
+
+SQL> select value from v$nls_parameters where parameter = 'NLS_CHARACTERSET';
+     -- AL32UTF8
+```
+
+Check the files and memory from the OS:
+
+```bash
+oracle$ ls -l $ORACLE_HOME/dbs/                    # spfileproddb.ora and orapwproddb exist
+root#   grep -E 'HugePages_(Total|Free|Rsvd)' /proc/meminfo
+                                                   # Total 8250; Free about 50-60: the SGA is in HugePages
+oracle$ grep -A6 'Large Pages Information' $ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log | tail -8
+                                                   # "Total Shared Global Region in Large Pages = 16 GB (100%)"
+oracle$ cat /etc/oratab | grep proddb              # proddb:/u01/app/oracle/product/26ai/dbhome_1:N
+```
+
+**Why check the password file now:** `$ORACLE_HOME/dbs/orapwproddb` is the
+file section 6 copies to prod2. Redo transport authenticates with it, so
+it must exist before you go any further.
+
+### 4.5 Create a test table to watch replication (prod)
+
+A small table that you change on purpose makes it easy to prove, in
+section 8, that changes really reach the standby.
+
+```sql
+SQL> alter session set container = pdb1;
+SQL> create user dgtest identified by "<choose a password>"
+       default tablespace users quota unlimited on users;
+SQL> grant create session, create table to dgtest;
+SQL> create table dgtest.heartbeat (id number generated always as identity,
+                                    ts timestamp default systimestamp,
+                                    note varchar2(100));
+SQL> insert into dgtest.heartbeat (note) values ('created on primary');
+SQL> commit;
+SQL> select * from dgtest.heartbeat;
+```
+
+### 4.6 Snapshot the primary
+
+Shut the database down cleanly before taking the snapshot:
+
+```sql
+SQL> alter session set container = cdb$root;
+SQL> shutdown immediate
+SQL> exit
+```
+
+```bash
+host$ sudo virsh shutdown prod
+host$ sudo virsh list --all                       # wait until prod shows "shut off"
+host$ sudo virsh snapshot-create-as prod db-created "proddb created, before Data Guard prep"
+host$ sudo virsh start prod
+```
+
+Start the database again (this lab doesn't start it at boot):
+
+```sql
+oracle$ sqlplus / as sysdba
+SQL> startup
+SQL> select open_mode from v$database;            -- READ WRITE
+SQL> select name, open_mode from v$pdbs;          -- PDB1 READ WRITE (saved state)
+```
+
+**Why shut down first:** a snapshot of a running database is only
+crash-consistent. Reverting to it forces instance recovery and, in a
+multi-disk VM, can capture the disks at slightly different moments. A
+clean shutdown gives a snapshot you can trust.
+
+The primary database `proddb` now exists on prod. Section 5 prepares it
+for Data Guard: force logging, Flashback Database, standby redo logs,
+Data Guard parameters, and the Oracle Net configuration on both servers.
+
+---
+
+## 5. Prepare the primary for Data Guard
+
+This section turns on the database features a primary needs (sections
+5.1–5.4, **prod only**) and sets up Oracle Net on **both servers** (5.5–5.7)
+so that each server can reach the other's listener, even when the standby
+instance is only started in `NOMOUNT`.
+
+| Step | Runs on |
+| --- | --- |
+| 5.1 Force logging | prod |
+| 5.2 Flashback Database | prod |
+| 5.3 Standby redo logs | prod |
+| 5.4 Data Guard parameters | prod |
+| 5.5 Listener with static entries | prod **and** prod2 |
+| 5.6 `tnsnames.ora` | prod **and** prod2 |
+| 5.7 Start and test the network | prod **and** prod2 |
+
+Start on prod with the database open:
+
+```sql
+oracle$ hostname -f                               # prod.dg.lab
+oracle$ sqlplus / as sysdba
+SQL> select db_unique_name, database_role, open_mode from v$database;
+     -- proddb  PRIMARY  READ WRITE
+```
+
+### 5.1 Turn on force logging (prod)
+
+```sql
+SQL> alter database force logging;
+```
+
+**Why:** some operations (`CREATE TABLE ... NOLOGGING`, direct-path loads,
+`ALTER INDEX ... REBUILD NOLOGGING`) can skip writing redo. The standby
+only sees redo, so those blocks never reach it. Nothing complains until
+someone reads them on the standby, or after a failover, and gets
+`ORA-01578` / `ORA-26040`. Force logging overrides `NOLOGGING` for the
+whole CDB, including every PDB.
+
+### 5.2 Turn on Flashback Database (prod)
+
+```sql
+SQL> alter system set db_flashback_retention_target = 1440 scope=both;   -- minutes = 24 hours
+SQL> alter database flashback on;
+```
+
+**Why:** after a failover, the old primary is usually *ahead* of the new
+one (it has redo that was never shipped). Flashback lets the broker rewind
+it and `REINSTATE` it as a standby in minutes. Without Flashback, you
+rebuild it from scratch with RMAN. Flashback logs go in the recovery area
+(`/u03/fra`), which is sized for 24 hours of them in this lab.
+
+### 5.3 Add standby redo logs (prod)
+
+Check the online redo log size and number of groups first:
+
+```sql
+SQL> select thread#, count(*) groups, max(bytes)/1024/1024 mb from v$log group by thread#;
+     -- thread 1, 3 groups, 1024 MB
+```
+
+Add **one more standby group than online groups**, all **the same size**
+(4 × 1 GB):
+
+```sql
+SQL> alter database add standby logfile thread 1 size 1G;
+SQL> alter database add standby logfile thread 1 size 1G;
+SQL> alter database add standby logfile thread 1 size 1G;
+SQL> alter database add standby logfile thread 1 size 1G;
+```
+
+(With OMF, Oracle names and places the files itself, in `/u02/oradata`.)
+
+**Why on the primary:** standby redo logs are only *used* on a standby,
+where they receive incoming redo in real time. Creating them here means
+(1) RMAN duplicate creates matching ones on prod2 automatically, and
+(2) prod is ready to receive redo the moment it becomes a standby after a
+switchover.
+
+**Why the same size and one extra group:** redo is written into a
+standby log that is at least as large as the online log it came from. If
+none is the right size, the standby falls back to archiving whole files
+and real-time apply stops. *Data Guard Concepts and Administration*
+requires at least as many standby groups as online groups for each
+thread. The extra group in this lab is headroom: it gives the standby a
+free log while the previous one is still being archived. Redo transport errors
+such as `ORA-16086` and "no standby redo logfiles of size ..." messages
+come from getting this wrong.
+
+### 5.4 Set the Data Guard parameters (prod)
+
+```sql
+SQL> alter system set standby_file_management = AUTO scope=both;
+SQL> alter system set log_archive_dest_1 =
+       'LOCATION=USE_DB_RECOVERY_FILE_DEST VALID_FOR=(ALL_LOGFILES,ALL_ROLES) DB_UNIQUE_NAME=proddb'
+       scope=both;
+SQL> show parameter remote_login_passwordfile     -- must be EXCLUSIVE
+```
+
+| Parameter | Why |
+| --- | --- |
+| `STANDBY_FILE_MANAGEMENT=AUTO` | When you add a datafile or tablespace on the primary, the standby creates the matching file itself (in its own OMF location). With `MANUAL`, redo apply stops with `ORA-01111`/`ORA-01274` until you fix it by hand. |
+| `LOG_ARCHIVE_DEST_1` | Local archiving to the recovery area, valid in **both** roles, so it still works after prod becomes the standby. |
+| `REMOTE_LOGIN_PASSWORDFILE=EXCLUSIVE` | Redo transport and remote `SYSDBA`/`SYSDG` connections authenticate with the password file. |
+
+**What you don't set here:** `LOG_ARCHIVE_CONFIG`, `LOG_ARCHIVE_DEST_2`
+(the remote destination), `FAL_SERVER` and `DG_BROKER_START`. The Data
+Guard broker sets the first three when the configuration is created in
+section 7, and expects to own them. Setting them by hand as well is a
+common reason `ADD DATABASE` / `ENABLE CONFIGURATION` fails (for example
+`ORA-16698`). The broker itself is started in section 7.
+
+Force a log switch to check that archiving to the recovery area works:
+
+```sql
+SQL> alter system archive log current;
+SQL> select name, completion_time from v$archived_log
+     where dest_id = 1 order by sequence# desc fetch first 2 rows only;
+     -- newest file is under /u03/fra/PRODDB/archivelog/...
+```
+
+### 5.5 Configure the listener with static entries (prod and prod2)
+
+Each server gets one listener on port 1521 with **static** service
+entries. The file differs between the servers.
+
+On **prod**, `$ORACLE_HOME/network/admin/listener.ora`:
+
+```bash
+oracle$ cat > $ORACLE_HOME/network/admin/listener.ora <<'EOF2'
+LISTENER =
+  (DESCRIPTION_LIST =
+    (DESCRIPTION =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = prod.dg.lab)(PORT = 1521))
+    )
+  )
+
+SID_LIST_LISTENER =
+  (SID_LIST =
+    (SID_DESC =
+      (GLOBAL_DBNAME = proddb_DGMGRL)
+      (ORACLE_HOME = /u01/app/oracle/product/26ai/dbhome_1)
+      (SID_NAME = proddb)
+    )
+    (SID_DESC =
+      (GLOBAL_DBNAME = proddb)
+      (ORACLE_HOME = /u01/app/oracle/product/26ai/dbhome_1)
+      (SID_NAME = proddb)
+    )
+  )
+EOF2
+```
+
+On **prod2**, `$ORACLE_HOME/network/admin/listener.ora`:
+
+```bash
+oracle$ cat > $ORACLE_HOME/network/admin/listener.ora <<'EOF2'
+LISTENER =
+  (DESCRIPTION_LIST =
+    (DESCRIPTION =
+      (ADDRESS = (PROTOCOL = TCP)(HOST = prod2.dg.lab)(PORT = 1521))
+    )
+  )
+
+SID_LIST_LISTENER =
+  (SID_LIST =
+    (SID_DESC =
+      (GLOBAL_DBNAME = proddb_stby_DGMGRL)
+      (ORACLE_HOME = /u01/app/oracle/product/26ai/dbhome_1)
+      (SID_NAME = proddb_stby)
+    )
+    (SID_DESC =
+      (GLOBAL_DBNAME = proddb_stby)
+      (ORACLE_HOME = /u01/app/oracle/product/26ai/dbhome_1)
+      (SID_NAME = proddb_stby)
+    )
+  )
+EOF2
+```
+
+**Why static entries:** a database registers its services with the
+listener *dynamically*, but only once the instance is running. Twice in
+this guide you need to connect to an instance that is **down or only in
+`NOMOUNT`**:
+
+- **RMAN duplicate (section 6)** connects to the auxiliary instance on
+  prod2 while it's in `NOMOUNT`. A `NOMOUNT` instance's dynamic service
+  shows as `BLOCKED`, so the connection is refused with `ORA-12528`.
+  The static `proddb_stby` entry lets it in.
+- **The broker (sections 7 and 9)** shuts an instance down and starts it
+  again during switchover and reinstate. While it's down, nothing is
+  registered dynamically. The broker connects through the
+  `<db_unique_name>_DGMGRL` static service. Without it, a switchover stops
+  partway with `ORA-12514` and you have to start the instance by hand.
+
+**Why the `SID_NAME` and `GLOBAL_DBNAME` must be exact:** `SID_NAME`
+must match `ORACLE_SID` on that server (`proddb` / `proddb_stby`),
+and `GLOBAL_DBNAME` must be `<DB_UNIQUE_NAME>_DGMGRL`, because that's
+the name the broker builds by default. A typo here only shows up during
+the first switchover.
+
+### 5.6 Create `tnsnames.ora` (prod and prod2)
+
+This file is **identical on both servers**:
+
+```bash
+oracle$ cat > $ORACLE_HOME/network/admin/tnsnames.ora <<'EOF2'
+PRODDB =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = prod.dg.lab)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = proddb)
+    )
+  )
+
+PRODDB_STBY =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = prod2.dg.lab)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = proddb_stby)
+    )
+  )
+
+PDB1 =
+  (DESCRIPTION =
+    (ADDRESS = (PROTOCOL = TCP)(HOST = prod.dg.lab)(PORT = 1521))
+    (CONNECT_DATA =
+      (SERVER = DEDICATED)
+      (SERVICE_NAME = pdb1)
+    )
+  )
+EOF2
+```
+
+**Why identical on both:** after a switchover, each server plays the
+other's role, and redo flows the other way. Each server must be able to
+reach the other by the same alias. The broker uses `PRODDB` and
+`PRODDB_STBY` as each database's `DGConnectIdentifier` in section 7.
+
+**Why `SERVER = DEDICATED`:** RMAN and the broker need dedicated
+server connections for administrative work on an instance that isn't open.
+
+Copy it from prod to prod2 so the two files can't drift apart:
+
+```bash
+oracle$ scp $ORACLE_HOME/network/admin/tnsnames.ora prod2.dg.lab:$ORACLE_HOME/network/admin/   # on prod
+```
+
+### 5.7 Start the listeners and test the network (prod and prod2)
+
+On **both servers**:
+
+```bash
+oracle$ lsnrctl start
+oracle$ lsnrctl status
+```
+
+Then, on **prod only**, make the running database register with the
+listener immediately:
+
+```sql
+SQL> alter system register;
+```
+
+Expected `lsnrctl status` output:
+
+| Server | Service | Status | Meaning |
+| --- | --- | --- | --- |
+| prod | `proddb_DGMGRL` | `UNKNOWN` | Static entry (`UNKNOWN` is normal for static entries). |
+| prod | `proddb` | `UNKNOWN` **and** `READY` | Static entry, plus the running instance's dynamic registration. |
+| prod | `pdb1` | `READY` | The PDB's service, registered dynamically. |
+| prod2 | `proddb_stby_DGMGRL` | `UNKNOWN` | Static entry. There's no instance yet. |
+| prod2 | `proddb_stby` | `UNKNOWN` | Static entry. This is the one RMAN uses in section 6. |
+
+If `pdb1` or the `READY` line for `proddb` is missing on prod, wait a
+minute and look again, or run `alter system register` again. If it's still
+missing, `LOCAL_LISTENER` doesn't point at this listener (check it with
+`show parameter local_listener`).
+
+Test name resolution and reachability **from both servers**:
+
+```bash
+oracle$ tnsping PRODDB          # OK (n msec)
+oracle$ tnsping PRODDB_STBY     # OK (n msec)
+```
+
+On **prod2**, test a real remote `SYSDBA` connection to the primary. This
+checks the listener, the firewall and password-file authentication all
+at once:
+
+```sql
+oracle$ sqlplus sys@PRODDB as sysdba               # enter the SYS password from section 4.2
+SQL> select db_unique_name, database_role from v$database;   -- proddb  PRIMARY
+SQL> exit
+```
+
+**Why test from prod2:** redo transport, RMAN duplicate and the broker
+all make exactly this kind of connection *across* the servers. A
+connection that only works locally on prod proves nothing about them.
+
+| If you see | It usually means |
+| --- | --- |
+| `TNS-12541: no listener` | The listener isn't started on the target server, or port 1521 is closed in its firewall (section 2.5). |
+| `TNS-12545` / `ORA-12154` | The hostname doesn't resolve on the server you're connecting from (`/etc/hosts`), or there's a typo in `tnsnames.ora`. |
+| `ORA-12514` | The listener is up but doesn't know the service. Run `alter system register` on prod, or check the static entries. |
+| `ORA-01017` | Wrong `SYS` password, or `REMOTE_LOGIN_PASSWORDFILE` isn't `EXCLUSIVE`. |
+
+### 5.8 Verify the primary is ready for Data Guard (prod)
+
+```sql
+SQL> select force_logging, flashback_on, log_mode from v$database;
+     -- YES  YES  ARCHIVELOG
+
+SQL> select group#, thread#, bytes/1024/1024 mb, status from v$standby_log;
+     -- 4 rows, thread 1, 1024 MB each, UNASSIGNED
+
+SQL> show parameter standby_file_management         -- AUTO
+SQL> show parameter log_archive_dest_1              -- LOCATION=USE_DB_RECOVERY_FILE_DEST ... ALL_ROLES ...
+SQL> show parameter db_flashback_retention_target   -- 1440
+SQL> show parameter log_archive_config              -- empty (the broker sets it in section 7)
+SQL> show parameter fal_server                      -- empty (the broker sets it in section 7)
+```
+
+```bash
+oracle$ ls -l $ORACLE_HOME/dbs/orapwproddb          # the password file section 6 copies to prod2
+```
+
+All of these must match before you start section 6. The most common cause
+of a failed RMAN duplicate is a step in this section that was skipped
+on one of the two servers, usually the prod2 listener or its static entry.
+
+Section 6 creates the physical standby `proddb_stby` on prod2 with RMAN
+`DUPLICATE ... FROM ACTIVE DATABASE`.
+
+---
+
+## 6. Create the physical standby
+
+This section builds the standby database `proddb_stby` on prod2 by copying
+the running primary over the network with RMAN
+`DUPLICATE TARGET DATABASE FOR STANDBY FROM ACTIVE DATABASE`. There's no
+backup to take and no files to copy by hand. The primary stays open and in
+use the whole time.
+
+| Step | Runs on |
+| --- | --- |
+| 6.1 Copy the password file | prod → prod2 |
+| 6.2 Create directories | prod2 |
+| 6.3 Minimal parameter file | prod2 |
+| 6.4 Start the standby instance in `NOMOUNT` | prod2 |
+| 6.5 Test both connections | prod2 |
+| 6.6 Run the RMAN duplicate | prod2 |
+| 6.7 Finish the standby | prod2 |
+| 6.8 Verify | prod2 and prod |
+
+**Why run RMAN on prod2:** the auxiliary (new standby) instance is local,
+and RMAN's output and log file stay on the server you're building.
+Either server would work as long as both connect strings resolve
+everywhere (section 5.6).
+
+### 6.1 Copy the password file (prod → prod2)
+
+On **prod**:
+
+```bash
+oracle$ scp $ORACLE_HOME/dbs/orapwproddb prod2.dg.lab:$ORACLE_HOME/dbs/orapwproddb_stby
+```
+
+On **prod2**:
+
+```bash
+oracle$ ls -l $ORACLE_HOME/dbs/orapwproddb_stby     # exists, owned by oracle
+oracle$ md5sum $ORACLE_HOME/dbs/orapwproddb_stby    # same checksum as orapwproddb on prod
+```
+
+**Why copy it and not create a new one with `orapwd`:** redo transport
+authenticates the primary to the standby with the password file, which
+holds more than the `SYS` password. A new file with "the same password" is
+a *different* file, and transport fails with `ORA-16191` /
+`ORA-01017` even though every interactive login works. The file name
+must be `orapw<ORACLE_SID>`, so on prod2 it's `orapwproddb_stby`.
+
+### 6.2 Create the directories (prod2)
+
+```bash
+oracle$ mkdir -p /u01/app/oracle/admin/proddb_stby/adump
+oracle$ mkdir -p /u02/oradata/PRODDB_STBY/controlfile
+oracle$ mkdir -p /u03/fra/PRODDB_STBY/controlfile
+```
+
+**Why:** OMF creates the datafile directories itself, but the audit
+directory and the control file paths you set explicitly in 6.6 must
+already exist. If they don't, the duplicate fails partway through with
+`ORA-09925` (audit) or `ORA-00205`/`ORA-27040` (control file).
+
+### 6.3 Create a minimal parameter file (prod2)
+
+```bash
+oracle$ echo $ORACLE_SID                            # proddb_stby
+oracle$ cat > $ORACLE_HOME/dbs/initproddb_stby.ora <<'EOF2'
+*.db_name='proddb'
+EOF2
+```
+
+**Why only `db_name`:** this file is only used to start an empty instance
+for RMAN to connect to. RMAN then builds the real `spfile` for the standby
+from the primary's spfile (with the changes listed in 6.6) and restarts
+the instance with it.
+
+### 6.4 Start the standby instance in NOMOUNT (prod2)
+
+```sql
+oracle$ sqlplus / as sysdba
+SQL> startup nomount                    -- no spfile yet, so it reads $ORACLE_HOME/dbs/initproddb_stby.ora
+SQL> exit
+```
+
+```bash
+oracle$ lsnrctl status | grep -A1 proddb_stby
+        # Service "proddb_stby" ... status UNKNOWN (static) and status BLOCKED (dynamic, NOMOUNT)
+```
+
+`BLOCKED` is expected. It's the reason the static entry from section 5.5
+exists: the listener sends RMAN through the static `UNKNOWN` handler
+instead of refusing the connection.
+
+### 6.5 Test both connections (prod2)
+
+```sql
+oracle$ sqlplus sys@PRODDB as sysdba               # the primary
+SQL> select db_unique_name, open_mode from v$database;   -- proddb  READ WRITE
+SQL> exit
+
+oracle$ sqlplus sys@PRODDB_STBY as sysdba          # the NOMOUNT auxiliary
+SQL> select instance_name, status from v$instance;       -- proddb_stby  STARTED
+SQL> exit
+```
+
+**Both must connect with the same `SYS` password.** If the second one
+fails:
+
+| Error | Cause |
+| --- | --- |
+| `ORA-12528` (instance blocked) | No static `proddb_stby` entry in prod2's `listener.ora`, or the listener wasn't reloaded (`lsnrctl reload`). |
+| `ORA-01017` | The password file on prod2 is missing or misnamed (`orapwproddb_stby`), or isn't a copy of the primary's (6.1). |
+| `ORA-12514` | A typo in `SERVICE_NAME`/`GLOBAL_DBNAME` between `tnsnames.ora` and `listener.ora`. |
+
+### 6.6 Run the RMAN duplicate (prod2)
+
+Run it inside `tmux`, as for DBCA, and keep a log:
+
+```bash
+oracle$ tmux new -s dup
+oracle$ rman target sys@PRODDB auxiliary sys@PRODDB_STBY log=/home/oracle/dup_proddb_stby.log
+        # RMAN prompts for the target and auxiliary passwords (the same SYS password)
+```
+
+```sql
+RMAN> run {
+  allocate channel p1 type disk;
+  allocate channel p2 type disk;
+  allocate channel p3 type disk;
+  allocate channel p4 type disk;
+  allocate auxiliary channel s1 type disk;
+  allocate auxiliary channel s2 type disk;
+  allocate auxiliary channel s3 type disk;
+  allocate auxiliary channel s4 type disk;
+  duplicate target database for standby from active database
+    using compressed backupset
+    spfile
+      set db_unique_name='proddb_stby'
+      set control_files='/u02/oradata/PRODDB_STBY/controlfile/control01.ctl',
+                        '/u03/fra/PRODDB_STBY/controlfile/control02.ctl'
+      set audit_file_dest='/u01/app/oracle/admin/proddb_stby/adump'
+      set db_create_file_dest='/u02/oradata'
+      set db_recovery_file_dest='/u03/fra'
+      set db_recovery_file_dest_size='90G'
+      set log_archive_dest_1='LOCATION=USE_DB_RECOVERY_FILE_DEST VALID_FOR=(ALL_LOGFILES,ALL_ROLES) DB_UNIQUE_NAME=proddb_stby'
+      set dispatchers='(PROTOCOL=TCP) (SERVICE=proddb_stbyXDB)'
+    nofilenamecheck;
+}
+```
+
+Because `RMAN>` reads the whole `run { ... }` block before running it,
+you can paste it in one go. With this lab's small database, it takes a
+few minutes. It ends with `Finished Duplicate Db`.
+
+**Why each line:**
+
+| Clause | Why |
+| --- | --- |
+| `for standby from active database` | Builds a *standby* (standby control file, same DBID) straight from the running primary's files, sent over Oracle Net. |
+| `using compressed backupset` | The auxiliary *pulls* the files as compressed backup sets: less network traffic, and the files can be split across channels. The default (`BASIC`) algorithm is part of Enterprise Edition: the 26ai *Licensing Information User Manual* says RMAN `DEFAULT COMPRESS` doesn't need the Advanced Compression option. The `LOW`, `MEDIUM` and `HIGH` algorithms do. |
+| 4 + 4 channels | Parallel streams on both sides. The VMs have 8 vCPUs each. |
+| `spfile` | RMAN copies the primary's spfile to prod2 and applies the `set` changes. Everything else (SGA 16 GB, `USE_LARGE_PAGES=ONLY`, `STANDBY_FILE_MANAGEMENT=AUTO`, force logging) is inherited, so the two databases stay configured the same way. |
+| `set db_unique_name` | The one parameter that **must** differ (section 1.5). |
+| `set control_files` | The primary's control-file names contain its OMF directory `PRODDB`. The standby gets its own, in the directories made in 6.2. |
+| `set log_archive_dest_1` | Same as the primary's, but with `DB_UNIQUE_NAME=proddb_stby`. |
+| `set dispatchers` | The XDB dispatcher service is named after the database, and the standby needs its own. |
+| `nofilenamecheck` | OMF puts datafiles under `/u02/oradata/PRODDB_STBY/...`, so the names differ anyway. This tells RMAN not to stop when a file name *could* collide, which is safe here because the databases are on different servers. |
+
+**HugePages on prod2:** the inherited `USE_LARGE_PAGES=ONLY` means RMAN's
+restart of the auxiliary with the real spfile needs 8250 free HugePages
+on **prod2**. If it fails with `ORA-27137`, section 2.5 step 3 wasn't done
+on prod2.
+
+If the duplicate fails, find the **first** `RMAN-`/`ORA-` error in
+`/home/oracle/dup_proddb_stby.log` (later errors are knock-on effects),
+then check prod2's alert log at the same time:
+
+```bash
+oracle$ grep -nE 'RMAN-|ORA-' /home/oracle/dup_proddb_stby.log | head -5
+oracle$ tail -50 $ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log
+```
+
+| First error | Cause and fix |
+| --- | --- |
+| `ORA-17627` / `ORA-17629` (cannot connect to the remote database server) | The auxiliary on prod2 pulls from the primary by its connect string. `PRODDB` must resolve **on prod2** (5.6), and the reverse is needed on prod. |
+| `ORA-27137` | HugePages not configured on prod2 (see above). |
+| `ORA-00205` / `ORA-27040` | A control-file directory from 6.2 is missing. |
+| `ORA-09925` | The audit directory from 6.2 is missing. |
+| `ORA-01017` / `ORA-16191` | Password file not copied from the primary (6.1). |
+| `RMAN-05001` (file name conflict) | `nofilenamecheck` is missing from the command. |
+
+To retry after a failure on prod2: `shutdown abort`, delete everything
+under `/u02/oradata/PRODDB_STBY/` and `/u03/fra/PRODDB_STBY/` (prod2
+only!), re-create the control-file directories, remove
+`$ORACLE_HOME/dbs/spfileproddb_stby.ora` if it was created, and start
+again from 6.4.
+
+### 6.7 Finish the standby (prod2)
+
+RMAN leaves the standby **mounted** with its new spfile. Redo apply isn't
+running yet, and the broker starts it in section 7.
+
+```sql
+oracle$ sqlplus / as sysdba
+SQL> select db_unique_name, database_role, open_mode, protection_mode from v$database;
+     -- proddb_stby  PHYSICAL STANDBY  MOUNTED  MAXIMUM PERFORMANCE
+
+SQL> alter database flashback on;
+SQL> select flashback_on from v$database;           -- YES
+```
+
+**Why Flashback on the standby too:** after a switchover or failover, this
+database *is* the primary. If it then fails, you'll want to reinstate it
+the same way (section 5.2). Turning Flashback on now, while redo apply is
+stopped, avoids having to stop apply later.
+
+Check the standby redo logs that RMAN created from the primary's:
+
+```sql
+SQL> select group#, thread#, bytes/1024/1024 mb, status from v$standby_log;
+     -- 4 rows, thread 1, 1024 MB each
+```
+
+If there are none, add them the same way as on the primary (4 × 1 GB,
+section 5.3). Redo apply must be stopped, which it is at this point.
+
+Tidy up the startup files and register the database in `/etc/oratab`:
+
+```bash
+oracle$ ls -l $ORACLE_HOME/dbs/spfileproddb_stby.ora          # the standby's own spfile from RMAN
+oracle$ mv $ORACLE_HOME/dbs/initproddb_stby.ora $ORACLE_HOME/dbs/initproddb_stby.ora.dup
+oracle$ grep -q '^proddb_stby:' /etc/oratab || \
+        echo 'proddb_stby:/u01/app/oracle/product/26ai/dbhome_1:N' >> /etc/oratab
+```
+
+**Why rename the pfile:** `STARTUP` uses the spfile when it exists, but a
+leftover one-line `initproddb_stby.ora` is easy to start with by
+accident, which gives an instance with default memory and no Data Guard
+settings.
+
+### 6.8 Verify the standby (prod2 and prod)
+
+On **prod2**:
+
+```sql
+SQL> show parameter db_name                         -- proddb
+SQL> show parameter db_unique_name                  -- proddb_stby
+SQL> show parameter control_files                   -- the two PRODDB_STBY paths from 6.6
+SQL> show parameter db_create_file_dest             -- /u02/oradata
+SQL> show parameter standby_file_management         -- AUTO
+SQL> show parameter use_large_pages                 -- ONLY
+SQL> show parameter sga_target                      -- 16G
+
+SQL> select dbid, name from v$database;             -- same DBID as the primary (check on prod)
+SQL> select count(*) from v$datafile;               -- same count as the primary
+SQL> select name from v$datafile where rownum <= 3; -- /u02/oradata/PRODDB_STBY/...
+SQL> select force_logging, flashback_on from v$database;   -- YES  YES
+```
+
+```bash
+oracle$ lsnrctl status | grep -A1 '"proddb_stby'    # proddb_stby now also shows READY (mounted instance)
+root#   grep -E 'HugePages_(Total|Free)' /proc/meminfo   # Free about 50-60: the SGA is in HugePages
+```
+
+On **prod**, compare:
+
+```sql
+SQL> select dbid, name from v$database;             -- same DBID as on prod2
+SQL> select count(*) from v$datafile;               -- same count as on prod2
+```
+
+**Why the DBID must match:** a physical standby is a copy of *the same*
+database. If the DBIDs differ, something other than a standby duplicate
+was run, and redo from the primary will never be accepted.
+
+### 6.9 Snapshot both servers
+
+Stop the standby first, then the primary:
+
+```sql
+SQL> shutdown immediate                              -- on prod2 (standby)
+SQL> shutdown immediate                              -- on prod (primary)
+```
+
+```bash
+host$ sudo virsh shutdown prod2; sudo virsh shutdown prod
+host$ sudo virsh list --all                          # wait until both show "shut off"
+host$ sudo virsh snapshot-create-as prod  standby-built "primary ready, standby built, before broker"
+host$ sudo virsh snapshot-create-as prod2 standby-built "primary ready, standby built, before broker"
+host$ sudo virsh start prod; sudo virsh start prod2
+```
+
+Start the databases again: the **primary first**, then the standby, which
+only goes to `MOUNT`:
+
+```sql
+SQL> startup                                         -- on prod
+SQL> startup mount                                   -- on prod2
+```
+
+```bash
+oracle$ lsnrctl start                                # on both, if the listener didn't start at boot
+```
+
+**Why the order:** when the broker is running (section 7), a standby
+started before its primary simply waits for redo, but starting the primary
+first means transport can begin as soon as the standby comes up. Shutting
+the standby down first keeps it from logging connection errors while the
+primary goes away.
+
+The physical standby `proddb_stby` now exists on prod2, mounted and
+identical to the primary as of the duplicate. **No redo is flowing yet.**
+Section 7 creates the Data Guard broker configuration, which sets up
+redo transport and starts redo apply.
+
+---
+
+## 7. Configure the Data Guard broker
+
+The **Data Guard broker** manages the primary and standby as one
+configuration. Each database runs a broker process (`DMON`) that keeps a
+copy of the configuration file and talks to the other database. You give
+commands in `DGMGRL`, and the broker sets the underlying parameters,
+starts and stops redo transport and apply, and carries out role changes.
+
+When the configuration is enabled in this section, the broker:
+
+- sets `LOG_ARCHIVE_CONFIG` on both databases,
+- sets `LOG_ARCHIVE_DEST_2` on the primary (redo transport to the standby),
+- sets `FAL_SERVER` on the standby (so it can fetch any missing redo),
+- starts **redo apply** with real-time apply on the standby.
+
+| Step | Runs on |
+| --- | --- |
+| 7.1 Start the broker processes | prod **and** prod2 |
+| 7.2 Create the configuration | prod (`DGMGRL`) |
+| 7.3 Add the standby | prod (`DGMGRL`) |
+| 7.4 Enable the configuration | prod (`DGMGRL`) |
+| 7.5 Check the network setup the broker will use | either (`DGMGRL`) |
+| 7.6 Choose the protection mode | either (`DGMGRL`) |
+| 7.7 Verify | prod **and** prod2 |
+
+**Rule from here on: use `DGMGRL` (`EDIT DATABASE ... SET PROPERTY`)
+to change anything the broker manages.** If you change
+`LOG_ARCHIVE_DEST_2`, `LOG_ARCHIVE_CONFIG` or `FAL_SERVER` with
+`ALTER SYSTEM`, the broker either overwrites your change or reports the
+databases as inconsistent (`ORA-16714`, `ORA-16792`).
+
+Before you start, both databases must be running: prod open and prod2
+mounted (end of section 6).
+
+In the `DGMGRL>` examples, anything after `#` is a note for you, not part
+of the command. `DGMGRL` has no comment syntax, so paste only the command.
+
+### 7.1 Start the broker processes (prod and prod2)
+
+On **prod**:
+
+```sql
+SQL> alter system set dg_broker_start = true scope=both;
+```
+
+On **prod2**:
+
+```sql
+SQL> alter system set dg_broker_start = true scope=both;
+```
+
+Verify on **both servers**:
+
+```bash
+oracle$ ps -ef | grep -E 'ora_dmon_' | grep -v grep   # ora_dmon_proddb (prod) / ora_dmon_proddb_stby (prod2)
+```
+
+**Why both:** each database has its own `DMON` process and its own
+copy of the configuration (by default `$ORACLE_HOME/dbs/dr1<db_unique_name>.dat`
+and `dr2<db_unique_name>.dat`). A standby whose `DMON` isn't running
+can't be added, and `ADD DATABASE` fails with `ORA-16525` / `ORA-16596`.
+
+### 7.2 Create the configuration (prod)
+
+Connect to the primary **with a password**, not with `dgmgrl /`:
+
+```bash
+oracle$ dgmgrl sys@PRODDB                             # enter the SYS password
+```
+
+**Why use a password:** commands such as `SWITCHOVER`, `VALIDATE` and
+`REINSTATE` connect from `DGMGRL` to the *other* database as well. With OS
+authentication (`/`), those connections have no credentials to use, and
+the command fails halfway through with `ORA-01017`.
+
+```text
+DGMGRL> create configuration dg_lab as
+          primary database is proddb
+          connect identifier is PRODDB;
+```
+
+**Why `CONNECT IDENTIFIER IS PRODDB`:** this becomes the database's
+`DGConnectIdentifier` property, the `tnsnames.ora` alias (section 5.6)
+that the *other* database uses to send redo to it after a role change.
+It must resolve the same way on both servers.
+
+### 7.3 Add the standby (prod)
+
+```text
+DGMGRL> add database proddb_stby as connect identifier is PRODDB_STBY;
+DGMGRL> show configuration;
+```
+
+Expected at this point:
+
+```text
+Configuration - dg_lab
+  Protection Mode: MaxPerformance
+  Members:
+  proddb      - Primary database
+    proddb_stby - Physical standby database
+Fast-Start Failover:  Disabled
+Configuration Status:
+DISABLED
+```
+
+`DISABLED` is correct. Nothing is changed until you enable the
+configuration.
+
+If `ADD DATABASE` fails:
+
+| Error | Cause |
+| --- | --- |
+| `ORA-16698` (member has a `LOG_ARCHIVE_DEST_n` parameter set for another member) | `LOG_ARCHIVE_DEST_2` or similar was set by hand on prod or prod2. Clear it with `alter system set log_archive_dest_2='' scope=both;` and retry (section 5.4 explains why you don't set it yourself). |
+| `ORA-12514` / `ORA-12541` / `ORA-16625` | `DGMGRL` (on prod) can't reach `PRODDB_STBY`. Recheck the 5.7 tests. |
+| `ORA-16525` / `ORA-16596` | `DG_BROKER_START` isn't `TRUE` on prod2 (7.1). |
+| `ORA-16642` (DB_UNIQUE_NAME mismatch) | The name after `ADD DATABASE` must be exactly `proddb_stby`. |
+
+### 7.4 Enable the configuration (prod)
+
+```text
+DGMGRL> enable configuration;
+```
+
+Wait 30–60 seconds, then:
+
+```text
+DGMGRL> show configuration;
+```
+
+Expected:
+
+```text
+Configuration Status:
+SUCCESS   (status updated N seconds ago)
+```
+
+**Right after enabling, a short-lived `WARNING` is normal**, for example
+`ORA-16853: apply lag has exceeded specified threshold` or `ORA-16857:
+member disconnected from redo source for longer than specified
+threshold`, while the standby catches up on the redo generated since the
+duplicate. Wait a minute and run `show configuration` again. If it doesn't
+clear within a few minutes, see the table in 7.7.
+
+**What just happened:** the broker set `LOG_ARCHIVE_CONFIG` on both
+databases, set `LOG_ARCHIVE_DEST_2` on prod with `SERVICE="PRODDB_STBY"`
+and `ASYNC`, set `FAL_SERVER` on prod2, and started redo apply on prod2
+(`MRP0`). You can see these in 7.7.
+
+### 7.5 Check the network setup the broker will use (either server)
+
+```text
+DGMGRL> show database proddb      StaticConnectIdentifier;
+DGMGRL> show database proddb_stby StaticConnectIdentifier;
+```
+
+Each value must contain `SERVICE_NAME=<db_unique_name>_DGMGRL` (or
+`proddb_DGMGRL` / `proddb_stby_DGMGRL`) and the right host. That's the
+static entry from section 5.5, which the broker uses to restart an instance
+during a switchover.
+
+Then let the broker test every connection it will need:
+
+```text
+DGMGRL> validate network configuration for all;
+DGMGRL> validate static connect identifier for all;
+```
+
+Both must report success for every member. These are the cheapest
+switchover tests there are: a failure here is a switchover that would
+have stopped halfway in section 9.
+
+**Why the static identifier gets its own check:** a missing or
+misspelled `_DGMGRL` entry doesn't affect normal operation at all. It
+only shows up as `ORA-12514` in the *middle* of the first switchover, when
+the old primary is down and the broker can't start it again as a
+standby.
+
+### 7.6 Choose the protection mode (either server)
+
+The configuration starts in **Maximum Performance** (`ASYNC` transport).
+This guide keeps it that way for the lab. It's the right default when the
+network between the two databases isn't guaranteed to be fast.
+
+| Mode | Transport | Commits wait for the standby? | Data loss on failover |
+| --- | --- | --- | --- |
+| **Maximum Performance** (default) | `ASYNC` | No | Possibly a few seconds of redo |
+| **Maximum Availability** | `SYNC` or `FASTSYNC` | Yes, unless the standby is unreachable | None while the standby is in sync |
+| **Maximum Protection** | `SYNC` | Yes, always. The primary **shuts down** if no standby acknowledges. | None |
+
+*(Optional)* To try **Maximum Availability**, which is the usual choice
+for zero data loss with a standby nearby:
+
+```text
+DGMGRL> edit database proddb_stby set property LogXptMode = 'SYNC';
+DGMGRL> edit database proddb      set property LogXptMode = 'SYNC';
+DGMGRL> edit configuration set protection mode as MaxAvailability;
+DGMGRL> show configuration;                           # Protection Mode: MaxAvailability, SUCCESS
+```
+
+**Why set it on both databases:** `LogXptMode` describes how redo is
+*sent to* that database. Setting it on `proddb` as well means the mode
+stays the same after a switchover, when prod becomes the standby.
+
+**Why not Maximum Protection in a lab:** with a single standby, any
+standby outage (a reboot, a snapshot, a paused VM) shuts down the
+primary.
+
+To go back to the default:
+
+```text
+DGMGRL> edit configuration set protection mode as MaxPerformance;
+DGMGRL> edit database proddb_stby set property LogXptMode = 'ASYNC';
+DGMGRL> edit database proddb      set property LogXptMode = 'ASYNC';
+```
+
+### 7.7 Verify (DGMGRL, prod and prod2)
+
+In **DGMGRL**:
+
+```text
+DGMGRL> show configuration verbose;                   # Configuration Status: SUCCESS
+DGMGRL> show database proddb;                         # Intended State: TRANSPORT-ON, Database Status: SUCCESS
+DGMGRL> show database proddb_stby;                    # Intended State: APPLY-ON, Transport Lag / Apply Lag: 0 seconds (or a few)
+```
+
+On **prod**, the parameters the broker set:
+
+```sql
+SQL> show parameter log_archive_config                -- dg_config=(proddb,proddb_stby)
+SQL> show parameter log_archive_dest_2                -- service="PRODDB_STBY", ASYNC ... db_unique_name="proddb_stby" ...
+SQL> select dest_id, status, error, gap_status
+     from v$archive_dest_status where dest_id = 2;
+     -- 2  VALID  (no error)  NO GAP
+```
+
+On **prod2**, redo apply is running:
+
+```sql
+SQL> show parameter fal_server                        -- PRODDB
+SQL> select name, role, action from v$dataguard_process
+     where role like 'recovery%' or name like 'MRP%';
+     -- MRP0  managed recovery  APPLYING_LOG (or WAIT_FOR_LOG while idle)
+SQL> select name, value from v$dataguard_stats
+     where name in ('transport lag','apply lag');
+     -- both +00 00:00:00 or a few seconds
+```
+
+If the status isn't `SUCCESS`, start with
+`show database <name>` for the member that has the error. The **first**
+`ORA-` it lists is the one to fix.
+
+| Status / error | Likely cause and fix |
+| --- | --- |
+| `ORA-16853` apply lag / `ORA-16857` transport lag that doesn't clear | Look at `v$archive_dest_status` on prod (7.7). A non-empty `ERROR` there is the real cause. |
+| `ORA-16191` / `ORA-01017` in `v$archive_dest_status.error` | The password files differ. Copy prod's to prod2 again (section 6.1) and wait for the next log switch. |
+| `ORA-12541` / `ORA-12514` in the destination error | prod can't reach `PRODDB_STBY`: listener, firewall or `tnsnames.ora` on **prod**. |
+| `ORA-16766` Redo Apply is stopped | `edit database proddb_stby set state = 'APPLY-ON';` then read prod2's alert log for why it stopped. |
+| `ORA-16714` / `ORA-16792` (property inconsistent) | A broker-managed parameter was changed with `ALTER SYSTEM`. `show database proddb InconsistentLogXptProps` lists redo transport properties that don't match, and `validate database proddb_stby spfile` lists parameter differences. Set the value back through `DGMGRL`. (The older `InconsistentProperties` property isn't in the 26ai broker documentation.) |
+| `ORA-16664` / `ORA-16631` (unable to receive the result from a member) | The broker on that database can't be reached: `DG_BROKER_START`, the listener, or the instance is down. |
+
+Redo is now flowing from prod to prod2 and being applied. Section 8
+proves it end to end, with log switches, a change on the primary, lag
+figures and `VALIDATE DATABASE`, and then takes a snapshot of the working
+configuration.
+
+---
+
+## 8. Verify end to end
+
+`show configuration` saying `SUCCESS` means the broker is happy *right
+now*. This section proves the parts you'll rely on: that redo really
+arrives and is applied, that a real change made on the primary exists on
+the standby, that lag recovers after load, that the standby heals a gap
+on its own, and that the configuration is ready for a switchover. Then it
+sets up archived-log cleanup and snapshots the working lab.
+
+| Step | Proves | Runs on |
+| --- | --- | --- |
+| 8.1 `VALIDATE DATABASE` | Both databases are ready for role changes | `DGMGRL` |
+| 8.2 Log switch test | Redo is shipped and applied | prod, then prod2 |
+| 8.3 SCN test | A committed change has been applied (no Active Data Guard needed) | prod, then prod2 |
+| 8.4 Snapshot standby test *(optional)* | You can *see* the change on the standby | prod2 (`DGMGRL`) |
+| 8.5 Load test | Lag returns to zero after a burst of redo | prod, `DGMGRL` |
+| 8.6 Gap test | The standby fetches missing redo by itself | `DGMGRL`, prod |
+| 8.7 Archived-log cleanup | The recovery area won't fill up | prod **and** prod2 (RMAN) |
+| 8.8 Alert logs | No hidden errors | prod **and** prod2 |
+| 8.9 Snapshot | You can return to a working configuration | host |
+
+Remember: in `DGMGRL>` examples, anything after `#` is a note, not part of
+the command.
+
+### 8.1 Validate both databases (DGMGRL)
+
+```bash
+oracle$ dgmgrl sys@PRODDB
+```
+
+```text
+DGMGRL> show configuration;                     # SUCCESS
+DGMGRL> validate database proddb;
+DGMGRL> validate database proddb_stby;
+DGMGRL> validate database proddb_stby spfile;   # parameter differences between the two databases
+DGMGRL> validate database proddb_stby strict all;   # new in 26ai: stricter checks (see below)
+```
+
+For `proddb_stby`, look for:
+
+| Line | Expected |
+| --- | --- |
+| `Ready for Switchover` | `Yes` |
+| `Ready for Failover` | `Yes (Primary Running)` |
+| `Flashback Database Status` | `On` for both databases |
+| Static connect identifier checks | "allows for a connection" for both databases |
+| `Standby Apply-Related Information` | `Apply State: Running`, lag 0 or a few seconds |
+| Standby redo log check | Enough standby log files of the right size, for both databases |
+
+A note that online redo logs on the standby are **"not cleared"** is
+informational. They're cleared automatically during a switchover.
+
+`validate database ... spfile` lists parameters whose values differ.
+Expect `db_unique_name`, `control_files`, `audit_file_dest`,
+`dispatchers` and `log_archive_dest_1` (the ones set in section 6.6),
+plus the broker-managed `fal_server`. Anything **else** that differs is
+drift. Decide whether it should, and fix it on the database where it's
+wrong.
+
+`validate database ... strict all` (new in 26ai) adds stricter checks:
+Flashback and force logging on both databases, matching apply and
+transport properties, cleared log files, no offline datafiles or PDBs,
+and PDB saved state. In this lab the PDB saved state check may warn until
+you've saved `pdb1`'s state on prod2 (section 9.2). Treat its other
+warnings as things to fix before a switchover.
+
+**Why `VALIDATE` before testing further:** it checks, in one command,
+the things that otherwise only fail during a switchover: static
+listener entries, standby redo logs on *both* sides, Flashback, and
+parameter drift.
+
+### 8.2 Log switch test (prod, then prod2)
+
+On **prod**, switch logs a few times and note the newest sequence:
+
+```sql
+SQL> alter system archive log current;
+SQL> alter system archive log current;
+SQL> alter system archive log current;
+SQL> select thread#, max(sequence#) last_archived
+     from v$archived_log where dest_id = 1 group by thread#;
+     -- e.g. thread 1, 27
+```
+
+On **prod2**, within a few seconds:
+
+```sql
+SQL> select thread#, max(sequence#) last_received
+     from v$archived_log group by thread#;
+     -- same number as on prod
+SQL> select thread#, max(sequence#) last_applied
+     from v$archived_log where applied = 'YES' group by thread#;
+     -- same number as on prod (or one less for a moment)
+SQL> select group#, sequence#, status from v$standby_log where status = 'ACTIVE';
+     -- one ACTIVE standby log holding the primary's *current* sequence (real-time apply)
+```
+
+**Why look at `v$standby_log`:** an `ACTIVE` standby log with the
+primary's current sequence proves **real-time apply**. Redo is applied as
+it arrives, not only when a whole log file is archived. If no standby log
+is ever `ACTIVE`, the standby redo logs are missing or the wrong size
+(section 5.3), and the standby is up to one full log behind at all times.
+
+### 8.3 SCN test: prove a committed change was applied (prod, then prod2)
+
+The standby is `MOUNTED` (no Active Data Guard), so you can't query the
+table there. Instead, compare **SCNs**: the standby's `CURRENT_SCN` is
+how far redo apply has got.
+
+On **prod**:
+
+```sql
+SQL> alter session set container = pdb1;
+SQL> insert into dgtest.heartbeat (note) values ('scn test');
+SQL> commit;
+SQL> alter session set container = cdb$root;
+SQL> select current_scn from v$database;        -- e.g. 3456789; note it
+```
+
+On **prod2**, a few seconds later:
+
+```sql
+SQL> select current_scn from v$database;        -- must be >= the number noted on prod
+```
+
+**Why this proves it:** the commit happened at an SCN below the value
+noted on prod. Once the standby's applied SCN is past that value, the
+commit's redo has been received **and applied**. This works on a mounted
+standby without the Active Data Guard option.
+
+### 8.4 Snapshot standby test: see the row on prod2 (optional)
+
+A **snapshot standby** opens the standby read-write temporarily. Redo
+keeps arriving but isn't applied, and when you convert back, Flashback
+throws away every change made on it and apply catches up. It's included
+in Enterprise Edition and needs Flashback (on since section 6.7).
+
+```text
+DGMGRL> convert database proddb_stby to snapshot standby;
+DGMGRL> show configuration;                      # proddb_stby - Snapshot standby database
+```
+
+On **prod2**:
+
+```sql
+SQL> select database_role, open_mode from v$database;   -- SNAPSHOT STANDBY  READ WRITE
+SQL> alter pluggable database pdb1 open;                 -- if not already open
+SQL> alter session set container = pdb1;
+SQL> select id, ts, note from dgtest.heartbeat order by id;
+     -- 'created on primary' and 'scn test' rows are there
+```
+
+Convert it back, then **check that apply has resumed**:
+
+```text
+DGMGRL> convert database proddb_stby to physical standby;
+DGMGRL> show configuration;                      # Physical standby, SUCCESS (after a short WARNING)
+DGMGRL> show database proddb_stby;               # Apply Lag back to 0
+```
+
+**Why convert back promptly:** while it's a snapshot standby, the
+standby *isn't* protecting you. Redo piles up unapplied, and a failover
+would first have to apply all of it.
+
+> With an **Active Data Guard** license, you can instead open the standby
+> read-only *while* apply runs (real-time query) and query the table
+> directly. This guide doesn't need that, so it doesn't use it.
+
+### 8.5 Load test: watch lag rise and recover (prod and DGMGRL)
+
+Generate a burst of redo on **prod** (about 2–4 GB, a 2 GB table in `pdb1`):
+
+```sql
+SQL> alter session set container = pdb1;
+SQL> create table dgtest.load_test as
+       select level id, rpad('x', 500, 'x') pad from dual connect by level <= 1000000;
+SQL> insert into dgtest.load_test select * from dgtest.load_test;
+SQL> commit;
+SQL> insert into dgtest.load_test select * from dgtest.load_test;
+SQL> commit;
+```
+
+While that runs, watch the standby in a second session:
+
+```text
+DGMGRL> show database proddb_stby;               # run it several times
+```
+
+You should see **transport lag** stay near 0 and **apply lag** rise for a
+few seconds, then return to 0 within a minute of the load stopping.
+
+Clean up on **prod**:
+
+```sql
+SQL> drop table dgtest.load_test purge;
+```
+
+**Why test under load:** an idle lab always shows 0 lag. A load
+test shows whether this disk and network setup can keep up: transport lag
+that grows points at the network or the primary's archiving, and apply lag
+that grows points at the standby's disk or CPU.
+
+### 8.6 Gap test: the standby heals itself (DGMGRL and prod)
+
+Turn redo transport off, generate redo the standby will miss, then turn
+it back on:
+
+```text
+DGMGRL> edit database proddb set state = 'TRANSPORT-OFF';
+```
+
+On **prod**:
+
+```sql
+SQL> alter system archive log current;
+SQL> alter system archive log current;
+SQL> alter system archive log current;
+```
+
+```text
+DGMGRL> show database proddb_stby;               # transport lag growing; WARNING is expected
+DGMGRL> edit database proddb set state = 'TRANSPORT-ON';
+```
+
+Within a minute or two:
+
+```text
+DGMGRL> show configuration;                      # SUCCESS again
+DGMGRL> show database proddb_stby;               # transport and apply lag back to 0
+```
+
+On **prod**:
+
+```sql
+SQL> select dest_id, status, gap_status from v$archive_dest_status where dest_id = 2;
+     -- VALID  NO GAP
+```
+
+**Why this matters:** in real life the network drops, or the standby
+is rebooted, and archived logs pile up on the primary. When transport
+resumes, the primary sends the missing logs, and the standby can also ask
+for them itself through `FAL_SERVER`. This test proves that recovery
+works *before* you need it. If the gap doesn't close, look for
+`ORA-16401`/`ORA-16055`/`FAL` errors in prod2's alert log.
+
+### 8.7 Set up archived-log cleanup (prod and prod2)
+
+Every log switch leaves an archived log in `/u03/fra` on **both**
+servers. If nothing deletes them, the recovery area fills, and the
+primary stops (`ORA-00257` / `ORA-19809`) or the standby stops receiving
+redo. Tell RMAN when an archived log is safe to delete, and the recovery
+area will delete eligible logs by itself when it needs space.
+
+On **prod**:
+
+```sql
+oracle$ rman target /
+RMAN> configure archivelog deletion policy to applied on all standby;
+RMAN> show archivelog deletion policy;
+```
+
+On **prod2**:
+
+```sql
+oracle$ rman target /
+RMAN> configure archivelog deletion policy to applied on all standby;
+RMAN> show archivelog deletion policy;
+```
+
+**Why on both:** each database keeps its own RMAN configuration in its
+control file, and after a switchover the roles swap. With this policy,
+a log isn't deleted on the primary until every standby has applied it, so
+a lagging standby never loses redo it still needs.
+
+Check how full the recovery area is, on **both servers**:
+
+```sql
+SQL> select space_limit/1024/1024/1024 limit_gb,
+            space_used/1024/1024/1024 used_gb,
+            space_reclaimable/1024/1024/1024 reclaimable_gb
+     from v$recovery_file_dest;
+SQL> select file_type, percent_space_used, percent_space_reclaimable
+     from v$recovery_area_usage where percent_space_used > 0;
+```
+
+Used space minus reclaimable space should stay well under the 90 GB
+limit. Flashback logs (24 hours) and archived logs are the main users.
+
+> This is cleanup, not backup. Data Guard isn't a backup (see Advantages and disadvantages).
+> Schedule RMAN backups in addition, normally on the standby to keep the
+> load off the primary.
+
+### 8.8 Check both alert logs (prod and prod2)
+
+```bash
+oracle$ adrci exec="set home diag/rdbms/proddb/proddb; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20                 # on prod
+oracle$ adrci exec="set home diag/rdbms/proddb_stby/proddb_stby; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20       # on prod2
+```
+
+Errors from the gap test (8.6) and the snapshot standby conversion (8.4)
+are expected around those times. Anything **else** needs explaining, and
+the oldest one comes first. See the Common Issues guide.
+
+### 8.9 Final checklist and snapshot
+
+| Check | Where | Command | Expected |
+| --- | --- | --- | --- |
+| Configuration | `DGMGRL` | `show configuration` | `SUCCESS` |
+| Switchover readiness | `DGMGRL` | `validate database proddb_stby` | `Ready for Switchover: Yes` |
+| Transport | prod | `v$archive_dest_status` (dest 2) | `VALID`, no error, `NO GAP` |
+| Real-time apply | prod2 | `v$standby_log` | One `ACTIVE` log at the primary's current sequence |
+| Apply | prod2 | `v$dataguard_stats` | Transport and apply lag about 0 |
+| Data reached standby | prod2 | `current_scn` (8.3) | Past the primary's SCN after the commit |
+| Gap healing | `DGMGRL` | 8.6 | `SUCCESS` after `TRANSPORT-ON` |
+| Recovery area | both | `v$recovery_file_dest` | Well under the limit; deletion policy set |
+| Flashback | both | `v$database.flashback_on` | `YES` |
+
+When every row matches, snapshot the working configuration. Stop the
+**standby first**, then the primary:
+
+```sql
+SQL> shutdown immediate                          -- on prod2
+SQL> shutdown immediate                          -- on prod
+```
+
+```bash
+host$ sudo virsh shutdown prod2; sudo virsh shutdown prod
+host$ sudo virsh list --all                      # wait until both show "shut off"
+host$ sudo virsh snapshot-create-as prod  dg-working "Data Guard configured and verified"
+host$ sudo virsh snapshot-create-as prod2 dg-working "Data Guard configured and verified"
+host$ sudo virsh start prod; sudo virsh start prod2
+```
+
+Start the primary, then the standby (the broker restarts transport and
+apply on its own):
+
+```sql
+SQL> startup                                     -- on prod
+SQL> startup mount                               -- on prod2
+```
+
+```text
+DGMGRL> show configuration;                      # SUCCESS within a minute or two
+```
+
+**Why snapshot both VMs together:** the two databases only make sense
+as a pair. Reverting just one leaves it at a different point in time from
+the other, so the standby either has redo the primary never sent, or is
+missing redo the primary has already deleted. Always revert **both** VMs
+to the **same** snapshot name.
+
+The Data Guard configuration is now built and proven. Section 9 uses it:
+switchover and switchback, failover, reinstating the old primary, and
+optionally Fast-Start Failover with an observer.
+
+---
+
+## 9. Role changes
+
+This section does what Data Guard is for: moving the primary role between
+the servers. Do the steps in order. Each one leaves the lab in the state
+the next one expects, and the section ends with the original roles
+restored.
+
+| Step | What happens | Data loss | Old primary afterwards |
+| --- | --- | --- | --- |
+| 9.2 **Switchover** | Planned role swap, both databases healthy | None | Becomes the standby automatically |
+| 9.3 Role-based service | Applications follow the primary | — | — |
+| 9.4 **Switchback** | Swap back to the original roles | None | Becomes the standby automatically |
+| 9.5 **Failover** | Primary is lost; the standby takes over | None to a few seconds (depends on protection mode) | Disabled; must be reinstated |
+| 9.6 **Reinstate** | Old primary rejoins as a standby | — | Standby again |
+| 9.7 **Fast-Start Failover** *(optional)* | The observer fails over automatically | Bounded by the lag limit | Reinstated automatically |
+
+Before **any** role change, start from the `dg-working` state (end of
+section 8): prod is primary and open, prod2 is standby and mounted,
+`show configuration` says `SUCCESS`.
+
+Remember: in `DGMGRL>` examples, anything after `#` is a note, not part of
+the command. Always connect with a password (`dgmgrl sys@...`), never
+`dgmgrl /`, because role changes connect to both databases.
+
+### 9.1 Before every switchover (DGMGRL)
+
+```bash
+oracle$ dgmgrl sys@PRODDB
+```
+
+```text
+DGMGRL> show configuration;                     # SUCCESS
+DGMGRL> validate database proddb_stby;          # Ready for Switchover: Yes
+DGMGRL> show database proddb_stby;              # Apply Lag: 0 seconds (or close)
+```
+
+**Why check first:** a switchover first converts the primary to a
+standby, *then* converts the standby to the primary. If anything is wrong
+with the target, `VALIDATE` tells you now, while both databases are still
+in their normal roles, rather than with the old primary already down.
+
+### 9.2 Switchover: prod2 becomes the primary
+
+```text
+DGMGRL> switchover to proddb_stby;
+```
+
+The broker, in order:
+
+1. converts `proddb` (prod) to a physical standby and shuts it down,
+2. converts `proddb_stby` (prod2) to the primary and opens it,
+3. restarts `proddb` (prod) in `MOUNT` through its static `proddb_DGMGRL`
+   service (section 5.5) and starts redo apply on it,
+4. reverses redo transport: prod2 → prod.
+
+It takes one to a few minutes and ends with
+`New primary database "proddb_stby" is opening...` and
+`Switchover succeeded, new primary is "proddb_stby"`.
+
+Verify:
+
+```text
+DGMGRL> show configuration;
+        # proddb_stby - Primary database
+        #   proddb    - Physical standby database
+        # SUCCESS (a short WARNING while apply catches up is normal)
+```
+
+On **prod2** (the new primary):
+
+```sql
+SQL> select db_unique_name, database_role, open_mode from v$database;
+     -- proddb_stby  PRIMARY  READ WRITE
+SQL> select name, open_mode from v$pdbs;
+     -- PDB1  READ WRITE   (if MOUNTED, see below)
+```
+
+If `pdb1` is `MOUNTED`, open it and save the state **once** on prod2:
+
+```sql
+SQL> alter pluggable database pdb1 open;
+SQL> alter pluggable database pdb1 save state;
+```
+
+**Why:** a PDB's saved open state is recorded per instance. The one saved
+in section 4.3 belongs to instance `proddb`. Saving it once on
+`proddb_stby` means `pdb1` opens automatically on prod2 every time it
+becomes the primary in the future.
+
+On **prod** (the new standby):
+
+```sql
+SQL> select db_unique_name, database_role, open_mode from v$database;
+     -- proddb  PHYSICAL STANDBY  MOUNTED
+```
+
+If the switchover stops partway with `ORA-12514` and a message telling
+you to start the old primary yourself, the static `_DGMGRL` listener
+entry on prod is missing or misspelled (section 5.5). Start the instance
+on prod with `startup mount`, and the broker finishes the job. Then fix
+`listener.ora` before the next switchover.
+
+### 9.3 Give applications a role-based service
+
+So far, applications connect to the `PDB1` alias, which only points at
+prod. After a switchover, they'd be connecting to a standby. The fix is a
+service that **only runs on whichever database is the primary**, plus a
+connect string that lists **both** servers.
+
+Do this on the **current primary** (prod2 after 9.2). Because the service
+definition and the trigger are stored in the database, they reach the
+standby through redo automatically.
+
+```sql
+SQL> alter session set container = pdb1;
+SQL> exec dbms_service.create_service(service_name => 'pdb1_rw', network_name => 'pdb1_rw');
+SQL> exec dbms_service.start_service('pdb1_rw');
+
+SQL> create or replace trigger sys.pdb1_rw_service
+       after startup on database
+     declare
+       v_role varchar2(30);
+     begin
+       select database_role into v_role from v$database;
+       if v_role = 'PRIMARY' then
+         dbms_service.start_service('pdb1_rw');
+       end if;
+     end;
+     /
+```
+
+Add this alias to `tnsnames.ora` on **both servers** (and on any client):
+
+```text
+PDB1_RW =
+  (DESCRIPTION =
+    (CONNECT_TIMEOUT = 5)(RETRY_COUNT = 3)(TRANSPORT_CONNECT_TIMEOUT = 3)
+    (ADDRESS_LIST =
+      (LOAD_BALANCE = off)(FAILOVER = on)
+      (ADDRESS = (PROTOCOL = TCP)(HOST = prod.dg.lab)(PORT = 1521))
+      (ADDRESS = (PROTOCOL = TCP)(HOST = prod2.dg.lab)(PORT = 1521))
+    )
+    (CONNECT_DATA = (SERVER = DEDICATED)(SERVICE_NAME = pdb1_rw))
+  )
+```
+
+**Why it works:** the client tries prod first, then prod2. Only the
+listener on the primary's server has `pdb1_rw` registered, so the
+connection always lands on the primary, whichever server that is. The
+trigger fires when `pdb1` opens, and that only happens on the primary
+(the standby stays mounted).
+
+Test it:
+
+```sql
+oracle$ sqlplus dgtest@PDB1_RW
+SQL> select sys_context('userenv','db_unique_name') from dual;   -- proddb_stby (the current primary)
+```
+
+After the switchback in 9.4, the same test returns `proddb`.
+
+### 9.4 Switchback: prod becomes the primary again
+
+```bash
+oracle$ dgmgrl sys@PRODDB_STBY
+```
+
+```text
+DGMGRL> validate database proddb;               # Ready for Switchover: Yes
+DGMGRL> switchover to proddb;
+DGMGRL> show configuration;                     # proddb - Primary, proddb_stby - Physical standby, SUCCESS
+```
+
+Verify on **prod**:
+
+```sql
+SQL> select db_unique_name, database_role, open_mode from v$database;   -- proddb  PRIMARY  READ WRITE
+SQL> select name, open_mode from v$pdbs;                                -- PDB1  READ WRITE
+```
+
+```bash
+oracle$ lsnrctl status | grep pdb1_rw            # pdb1_rw is registered on prod
+oracle$ sqlplus dgtest@PDB1_RW                   # db_unique_name = proddb
+```
+
+**Why practise the switchback:** a switchover you can't reverse isn't
+something you'd use for routine maintenance. Doing both directions proves
+that each server's static entry, standby redo logs, Flashback and
+`tnsnames.ora` are complete, not just the ones used the first time.
+
+### 9.5 Failover: the primary is lost
+
+Simulate losing the primary server by pulling its power. On the **host**:
+
+```bash
+host$ sudo virsh destroy prod                    # immediate power-off; no clean shutdown
+```
+
+Connect to the **standby** (the primary is gone) and look:
+
+```bash
+oracle$ dgmgrl sys@PRODDB_STBY                   # on prod2
+```
+
+```text
+DGMGRL> show configuration;
+        # ORA-12543/ORA-12541 for proddb, ERROR status: expected, prod is down
+DGMGRL> show database proddb_stby;               # note the transport and apply lag
+```
+
+Fail over:
+
+```text
+DGMGRL> failover to proddb_stby;
+```
+
+The broker applies all the redo the standby has received, ends redo
+apply, and opens `proddb_stby` as the new primary. It ends with
+`Failover succeeded, new primary is "proddb_stby"`.
+
+```text
+DGMGRL> show configuration;
+        # proddb_stby - Primary database
+        #   proddb    - Physical standby database (disabled)
+        #     ORA-16661: the standby database needs to be reinstated
+```
+
+Verify on **prod2**:
+
+```sql
+SQL> select db_unique_name, database_role, open_mode from v$database;   -- proddb_stby  PRIMARY  READ WRITE
+SQL> select name, open_mode from v$pdbs;                                -- PDB1  READ WRITE (saved state from 9.2)
+```
+
+**Data loss:** in Maximum Performance (`ASYNC`), any redo the primary
+generated but hadn't yet sent is lost: at most the transport lag you saw
+before the failover, usually seconds. In Maximum Availability with the
+standby in sync, nothing is lost.
+
+**Why a failover is a decision, not a reflex:** after a failover, the
+old primary can't simply carry on as primary; it has to be reinstated or
+rebuilt. Fail over when the primary really is gone or won't be back in
+time. If it's only a short network blip or a reboot, waiting is often
+cheaper.
+
+**Never open the old primary read-write after a failover.** You would
+then have two primaries (split brain), each accepting different changes.
+The broker stops this when it can (`ORA-16649` when the old primary tries
+to open), but don't test that by hand.
+
+### 9.6 Reinstate the old primary as a standby
+
+Start the prod VM and the old primary **only to `MOUNT`**:
+
+```bash
+host$ sudo virsh start prod
+```
+
+```sql
+SQL> startup mount                               -- on prod; do NOT open it
+```
+
+```bash
+oracle$ lsnrctl start                            # on prod, if not already running
+```
+
+Reinstate it from `DGMGRL` connected to the **new primary**:
+
+```bash
+oracle$ dgmgrl sys@PRODDB_STBY
+```
+
+```text
+DGMGRL> reinstate database proddb;
+DGMGRL> show configuration;                      # proddb_stby - Primary, proddb - Physical standby, SUCCESS
+```
+
+The broker uses **Flashback Database** to rewind `proddb` to just before
+the failover SCN, converts it to a physical standby, and starts redo apply
+from the new primary. That's why Flashback was turned on in sections 5.2
+and 6.7. Without it, the only way back is to rebuild prod as a new
+standby with RMAN (section 6, in reverse).
+
+If `REINSTATE` fails with `ORA-16653` / `ORA-38754` (flashback not
+possible), the Flashback logs don't go back far enough or Flashback was
+off. Rebuild prod from prod2 with RMAN duplicate, swapping the roles of
+the two servers in section 6.
+
+Return to the original roles:
+
+```text
+DGMGRL> validate database proddb;                # Ready for Switchover: Yes
+DGMGRL> switchover to proddb;
+DGMGRL> show configuration;                      # proddb - Primary, SUCCESS
+```
+
+### 9.7 Fast-Start Failover with an observer (optional)
+
+**Fast-Start Failover (FSFO)** lets the broker fail over *automatically*.
+A separate process, the **observer**, watches both databases. If the
+primary can't be reached for longer than a threshold, and the standby
+agrees, the observer starts the failover. When the old primary comes
+back, it's reinstated automatically.
+
+**Where to run the observer:** ideally on a *third* machine, so that it
+can tell "the primary is down" apart from "my own network is down". In
+this lab, the choices are:
+
+| Location | Notes |
+| --- | --- |
+| A small third VM on the `dglab` network with the Oracle Database client (Administrator install, which includes `dgmgrl`) | Closest to a real deployment. |
+| The KVM host, with the Oracle client installed | Fine for a lab. |
+| prod2 (the standby server) | Works for a demo, but if prod2 itself is cut off from prod, the observer and standby could agree on a failover the primary never sees. The primary shuts itself down in that case (`FastStartFailoverPmyShutdown`, default `TRUE`), but it's not a design to copy. |
+
+The commands are the same in every case. The observer just needs
+`tnsnames.ora` entries for `PRODDB` and `PRODDB_STBY`.
+
+**Configure FSFO** (`DGMGRL` connected to the primary):
+
+```text
+DGMGRL> edit database proddb      set property FastStartFailoverTarget = 'proddb_stby';
+DGMGRL> edit database proddb_stby set property FastStartFailoverTarget = 'proddb';
+DGMGRL> edit configuration set property FastStartFailoverThreshold = 30;
+DGMGRL> edit configuration set property FastStartFailoverLagLimit  = 30;
+DGMGRL> enable fast_start failover;
+```
+
+| Setting | Why |
+| --- | --- |
+| `FastStartFailoverTarget` on both | Says which database takes over in each direction, so FSFO keeps working after a switchover. |
+| `FastStartFailoverThreshold = 30` | Seconds without contact with the primary before failing over. Too low and a short hiccup causes a failover. Too high and the outage lasts longer. |
+| `FastStartFailoverLagLimit = 30` | In Maximum Performance, the observer won't fail over if the standby is more than 30 seconds behind, which caps data loss. In Maximum Availability, this isn't used and there's no data loss. |
+
+**Start the observer** in a `tmux` session on the observer machine. It
+runs in the foreground:
+
+```bash
+oracle$ tmux new -s observer
+oracle$ dgmgrl sys@PRODDB
+```
+
+```text
+DGMGRL> start observer obs1 file is '/home/oracle/fsfo_obs1.dat' logfile is '/home/oracle/fsfo_obs1.log';
+```
+
+Detach with `Ctrl+B`, `D`. From any other `DGMGRL` session:
+
+```text
+DGMGRL> show fast_start failover;
+        # Fast-Start Failover: Enabled in Potential Data Loss Mode (MaxPerformance)
+        # Threshold 30 seconds, Lag Limit 30 seconds, Observer obs1, Target proddb_stby
+DGMGRL> show configuration;
+        # Fast-Start Failover: Enabled ... SUCCESS
+        # The target's FSFO status should be SYNCHRONIZED (MaxAvailability)
+        # or TARGET UNDER LAG LIMIT (MaxPerformance)
+```
+
+**Test it:**
+
+```bash
+host$ sudo virsh destroy prod                    # power off the primary
+```
+
+Wait about 30–60 seconds, then:
+
+```text
+DGMGRL> show configuration;                      # run against PRODDB_STBY
+        # proddb_stby - Primary database; proddb needs reinstatement
+```
+
+The observer's log (`/home/oracle/fsfo_obs1.log`) shows when it detected
+the failure and started the failover.
+
+Bring prod back:
+
+```bash
+host$ sudo virsh start prod
+```
+
+```sql
+SQL> startup mount                               -- on prod
+```
+
+Within a minute or two, the observer reinstates `proddb` as a standby
+automatically (`FastStartFailoverAutoReinstate`, default `TRUE`):
+
+```text
+DGMGRL> show configuration;                      # proddb - Physical standby, SUCCESS
+DGMGRL> switchover to proddb;                    # back to the original roles
+```
+
+**Turn FSFO off** when you're done with it, or before any maintenance
+where the primary will be unreachable on purpose. Otherwise the
+observer will fail over in the middle of your maintenance:
+
+```text
+DGMGRL> disable fast_start failover;
+DGMGRL> stop observer obs1;
+```
+
+### 9.8 Back to the starting point
+
+After this section, the lab should be back in its original roles:
+
+```text
+DGMGRL> show configuration;
+        # proddb - Primary database
+        #   proddb_stby - Physical standby database
+        # Fast-Start Failover: Disabled (unless you left it on)
+        # Configuration Status: SUCCESS
+```
+
+If anything is in a state you can't explain, you can always shut down both
+VMs and revert **both** to the `dg-working` snapshot from section 8.9:
+
+```bash
+host$ sudo virsh destroy prod2; sudo virsh destroy prod
+host$ sudo virsh snapshot-revert prod  dg-working
+host$ sudo virsh snapshot-revert prod2 dg-working
+host$ sudo virsh start prod; sudo virsh start prod2
+```
+
+then `startup` on prod and `startup mount` on prod2.
+
+You now have a working Oracle Data Guard 26ai lab that you've built,
+verified, switched over, failed over and reinstated. When something
+goes wrong, the [**Common Issues**](Oracle-DataGuard-26ai-Common-Issues.md) guide lists symptom → cause → fix by
+the stage where the problem shows up. Start with the **first** error in
+time order.

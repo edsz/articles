@@ -91,8 +91,10 @@ maintenance, a standby takes over its role.</p>
 </tr>
 </tbody>
 </table>
-<p>Oracle AI Database 26ai is delivered as Release Update 23.26.x of the 23ai
-code line, so 23ai Data Guard documentation and behavior apply here.</p>
+<p>Oracle AI Database 26ai is delivered as Release Updates (RUs) numbered
+23.26.x. This guide follows the <strong>Oracle AI Database 26ai documentation</strong>
+(Release 26); the books it relies on are listed under
+<a href="#oracle-documentation-26ai">Oracle documentation (26ai)</a>.</p>
 <h3 id="advantages-and-disadvantages">Advantages and disadvantages</h3>
 <h4 id="advantages">Advantages</h4>
 <table>
@@ -772,6 +774,65 @@ Multi-AZ</strong> (synchronous replication with automatic failover).</p>
 <li><strong>Whatever you choose:</strong> keep RMAN backups. None of these options
   protects against a mistake that is faithfully copied to every replica.</li>
 </ul>
+<h3 id="oracle-documentation-26ai">Oracle documentation (26ai)</h3>
+<p>Commands, parameters and licensing in this guide were checked against the
+Oracle AI Database 26ai books on the <a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/administration.html">Administration</a>
+and <a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/install.html">Install</a> pages. When something here and the
+documentation disagree, the documentation wins.</p>
+<table>
+<thead>
+<tr>
+<th>Book</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/sbydb/index.html">Data Guard Concepts and Administration</a></td>
+<td>Physical standby concepts, redo transport, standby redo logs, role transitions</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/dgbkr/index.html">Data Guard Broker</a></td>
+<td><code>DGMGRL</code> commands, broker properties, Fast-Start Failover, the observer</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/ladbi/index.html">Oracle AI Database Installation Guide for Linux</a></td>
+<td>Supported Oracle Linux versions, the preinstall RPM, software-only install</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/admin/index.html">Database Administrator's Guide</a></td>
+<td>Instances, parameter files, password files, Oracle Managed Files</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/multi/index.html">Multitenant Administrator's Guide</a></td>
+<td>CDB and PDB administration, PDB saved state</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/bradv/index.html">Backup and Recovery User's Guide</a> and <a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/rcmrf/index.html">Reference</a></td>
+<td>RMAN <code>DUPLICATE</code>, deletion policy, Flashback Database</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/netag/index.html">Database Net Services Administrator's Guide</a> and <a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/netrf/index.html">Reference</a></td>
+<td><code>listener.ora</code>, <code>tnsnames.ora</code>, static service registration</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/index.html">Database Reference</a></td>
+<td>Initialization parameters and <code>V$</code> views</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/haovw/index.html">High Availability Best Practices and Overview</a></td>
+<td>Oracle's Maximum Availability Architecture (MAA) recommendations</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/dblic/index.html">Database Licensing Information User Manual</a></td>
+<td>Which Data Guard features are in Enterprise Edition and which need Active Data Guard</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/rnrdm/index.html">Database Release Notes</a></td>
+<td>Known issues for each 23.26.x RU</td>
+</tr>
+</tbody>
+</table>
 <h3 id="reference-lab-layout">Reference lab layout</h3>
 <p>Every command in this guide assumes these values. If your environment
 differs, substitute your names and addresses for these first, then adapt
@@ -955,7 +1016,7 @@ host$ df -h /var/lib/libvirt/images            # free space for the VM disks
 </tr>
 <tr>
 <td>OS</td>
-<td>Oracle Linux 9 (latest update), UEK kernel</td>
+<td>Oracle Linux 9.2 or later with UEK 7 (9.6 or later with UEK 8 from RU 23.26.2); use the latest update</td>
 <td>same</td>
 </tr>
 <tr>
@@ -1005,7 +1066,7 @@ root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the size
 <tbody>
 <tr>
 <td>Oracle preinstall package</td>
-<td><code>dnf install oracle-database-preinstall-23ai</code> (use <code>oracle-ai-database-preinstall-26ai</code> if your repository has it, and check with <code>dnf search preinstall</code>)</td>
+<td><code>dnf install oracle-ai-database-preinstall-26ai</code> (the 26ai name in the Installation Guide for Linux, for Oracle Linux 8, 9 and 10)</td>
 <td>Creates the <code>oracle</code> user and its groups and sets kernel parameters and shell limits. Doing this by hand is where subtle differences between the two servers creep in.</td>
 </tr>
 <tr>
@@ -1147,7 +1208,7 @@ front what the primary must have before a standby can exist.</p>
 </tr>
 <tr>
 <td>Standby redo logs</td>
-<td>Same size as the online redo logs; (online groups + 1) per thread; on <strong>both</strong> servers</td>
+<td>Same size as the online redo logs; at least as many groups as the online redo log per thread (this lab adds one more); on <strong>both</strong> servers</td>
 <td>Needed for real-time apply and <code>SYNC</code> transport. Creating them on the primary too means it's ready to become a standby after a switchover.</td>
 </tr>
 <tr>
@@ -1214,11 +1275,16 @@ production data.</p>
 <li><strong>What's included once both servers are licensed for Enterprise
   Edition:</strong> Data Guard (Redo Apply, the broker, switchover, failover,
   Fast-Start Failover), snapshot standby, and RMAN backups taken on the
-  standby. None of these needs an extra option.</li>
+  standby. None of these needs an extra option. The 26ai <em>Database
+  Licensing Information User Manual</em> lists "Oracle Data Guard-Redo Apply"
+  and "Oracle Data Guard-Snapshot Standby" as included in Enterprise
+  Edition and not available in Standard Edition 2.</li>
 <li><strong>Active Data Guard</strong> is a separately licensed option, needed on the
   primary <strong>and</strong> every standby. It's needed to open the standby read-only
   <em>while</em> redo is being applied, and for DML redirection, far sync
-  instances and automatic block repair. This guide keeps the standby in
+  instances, real-time cascading standbys and automatic block repair. The
+  licensing manual lists it as an extra-cost option whose license is
+  included with Oracle GoldenGate. This guide keeps the standby in
   <code>MOUNT</code> during apply, so Active Data Guard isn't needed. Places where an
   Active Data Guard feature would apply are marked.</li>
 <li><strong>Flashback Database</strong> and <strong>Diagnostics/Tuning Packs</strong> follow your
@@ -1556,7 +1622,7 @@ host$ ssh root@prod2.dg.lab hostname           # prod2.dg.lab
 differ between the two servers say so.</p>
 <p><strong>Step 1: update the OS and install the Oracle preinstall package.</strong></p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y update
-root# dnf -y install oracle-database-preinstall-23ai   # or oracle-ai-database-preinstall-26ai if available
+root# dnf -y install oracle-ai-database-preinstall-26ai
 root# reboot
 </code></pre></div>
 <p><em>Why:</em> the preinstall package creates <code>oracle</code>, <code>oinstall</code>, <code>dba</code>,
@@ -1694,7 +1760,7 @@ download to the KVM host:</p>
 <td>The database home. It's an "image" install: you unzip it straight into <code>ORACLE_HOME</code>.</td>
 </tr>
 <tr>
-<td>Latest <strong>OPatch</strong> for 23ai/26ai (patch 6880880)</td>
+<td>Latest <strong>OPatch</strong> for 26ai, RU 23.26.x (patch 6880880)</td>
 <td>The patching tool. The copy inside the image is often older than what new RUs need.</td>
 </tr>
 <tr>
@@ -1747,7 +1813,7 @@ match your exact release:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cp $ORACLE_HOME/install/response/db_install.rsp ~/db_swonly.rsp
 oracle$ grep -vE '^\s*(#|$)' ~/db_swonly.rsp    # list the parameter names your template uses
 </code></pre></div>
-<p>Set these values. The names below are the 23ai/26ai names. If the <code>grep</code>
+<p>Set these values. The names below are the 26ai names. If the <code>grep</code>
 above shows different names, set the matching ones instead.</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cd ~ &amp;&amp; sed -i \
   -e &quot;s|^installOption=.*|installOption=INSTALL_DB_SWONLY|&quot; \
@@ -2144,8 +2210,10 @@ switchover.</p>
 <p><strong>Why the same size and one extra group:</strong> redo is written into a
 standby log that is at least as large as the online log it came from. If
 none is the right size, the standby falls back to archiving whole files
-and real-time apply stops. The extra group gives the standby a free log
-while the previous one is still being archived. Redo transport errors
+and real-time apply stops. <em>Data Guard Concepts and Administration</em>
+requires at least as many standby groups as online groups for each
+thread. The extra group in this lab is headroom: it gives the standby a
+free log while the previous one is still being archived. Redo transport errors
 such as <code>ORA-16086</code> and "no standby redo logfiles of size ..." messages
 come from getting this wrong.</p>
 <h3 id="54-set-the-data-guard-parameters-prod">5.4 Set the Data Guard parameters (prod)</h3>
@@ -2594,7 +2662,7 @@ few minutes. It ends with <code>Finished Duplicate Db</code>.</p>
 </tr>
 <tr>
 <td><code>using compressed backupset</code></td>
-<td>The auxiliary <em>pulls</em> the files as compressed backup sets: less network traffic, and the files can be split across channels. Basic compression is part of Enterprise Edition and doesn't need the Advanced Compression option.</td>
+<td>The auxiliary <em>pulls</em> the files as compressed backup sets: less network traffic, and the files can be split across channels. The default (<code>BASIC</code>) algorithm is part of Enterprise Edition: the 26ai <em>Licensing Information User Manual</em> says RMAN <code>DEFAULT COMPRESS</code> doesn't need the Advanced Compression option. The <code>LOW</code>, <code>MEDIUM</code> and <code>HIGH</code> algorithms do.</td>
 </tr>
 <tr>
 <td>4 + 4 channels</td>
@@ -3034,7 +3102,7 @@ SQL&gt; select name, value from v$dataguard_stats
 </tr>
 <tr>
 <td><code>ORA-16714</code> / <code>ORA-16792</code> (property inconsistent)</td>
-<td>A broker-managed parameter was changed with <code>ALTER SYSTEM</code>. <code>show database proddb_stby InconsistentProperties</code> names it. Set it back through <code>DGMGRL</code>.</td>
+<td>A broker-managed parameter was changed with <code>ALTER SYSTEM</code>. <code>show database proddb InconsistentLogXptProps</code> lists redo transport properties that don't match, and <code>validate database proddb_stby spfile</code> lists parameter differences. Set the value back through <code>DGMGRL</code>. (The older <code>InconsistentProperties</code> property isn't in the 26ai broker documentation.)</td>
 </tr>
 <tr>
 <td><code>ORA-16664</code> / <code>ORA-16631</code> (unable to receive the result from a member)</td>
@@ -3119,6 +3187,7 @@ the command.</p>
 DGMGRL&gt; validate database proddb;
 DGMGRL&gt; validate database proddb_stby;
 DGMGRL&gt; validate database proddb_stby spfile;   # parameter differences between the two databases
+DGMGRL&gt; validate database proddb_stby strict all;   # new in 26ai: stricter checks (see below)
 </code></pre></div>
 <p>For <code>proddb_stby</code>, look for:</p>
 <table>
@@ -3163,6 +3232,12 @@ Expect <code>db_unique_name</code>, <code>control_files</code>, <code>audit_file
 plus the broker-managed <code>fal_server</code>. Anything <strong>else</strong> that differs is
 drift. Decide whether it should, and fix it on the database where it's
 wrong.</p>
+<p><code>validate database ... strict all</code> (new in 26ai) adds stricter checks:
+Flashback and force logging on both databases, matching apply and
+transport properties, cleared log files, no offline datafiles or PDBs,
+and PDB saved state. In this lab the PDB saved state check may warn until
+you've saved <code>pdb1</code>'s state on prod2 (section 9.2). Treat its other
+warnings as things to fix before a switchover.</p>
 <p><strong>Why <code>VALIDATE</code> before testing further:</strong> it checks, in one command,
 the things that otherwise only fail during a switchover: static
 listener entries, standby redo logs on <em>both</em> sides, Flashback, and
@@ -3790,12 +3865,19 @@ verified, switched over, failed over and reinstated. When something
 goes wrong, the <a href="Oracle-DataGuard-26ai-Common-Issues.html"><strong>Common Issues</strong></a> guide lists symptom → cause → fix by
 the stage where the problem shows up. Start with the <strong>first</strong> error in
 time order.</p>
-<p class="note">Written by Ed Spotnitz. Copy code copies only the command text.</p>
+<p class="note">Written by Ed Spotnitz. Copy code copies only the command text, without the prompts.</p>
 </main><script>
+var PROMPT=/^\s*(host\$|root#|oracle\$|SQL>|DGMGRL>|RMAN>) ?/;
+function clean(t){
+  var dg=/(^|\n)\s*DGMGRL>/.test(t);
+  return t.replace(/\n$/,'').split('\n').filter(function(l){return !(dg&&/^\s+#\s/.test(l))}).map(function(l){
+    var isDg=/^\s*DGMGRL>/.test(l); l=l.replace(PROMPT,''); if(isDg)l=l.replace(/\s+#\s.*$/,''); return l.replace(/\s+$/,'');
+  }).join('\n');
+}
 document.querySelectorAll('.code').forEach(function(box){
   var btn=box.querySelector('.copy'), code=box.querySelector('code');
   btn.addEventListener('click',function(){
-    var text=code.innerText.replace(/\n$/,'');
+    var text=clean(code.innerText);
     function ok(){btn.textContent='Copied';btn.classList.add('done');setTimeout(function(){btn.textContent='Copy code';btn.classList.remove('done')},1500)}
     function fallback(){var t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.appendChild(t);t.select();try{document.execCommand('copy');ok()}catch(e){btn.textContent='Press Ctrl+C'}document.body.removeChild(t)}
     if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text).then(ok,fallback)}else{fallback()}
