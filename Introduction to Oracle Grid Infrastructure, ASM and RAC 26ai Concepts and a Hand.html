@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Introduction to Oracle Grid Infrastructure, ASM and RAC 26ai: Concepts and a Hands-On Two-Node Lab</title><style>
-:root{--fg:#1f2328;--muted:#59636e;--line:#d0d7de;--bg:#fff;--code:#f6f8fa;--accent:#c2410c}
+:root{--fg:#1f2328;--muted:#59636e;--line:#d0d7de;--bg:#fff;--code:#f6f8fa}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:900px;margin:0 auto;padding:40px 24px 80px}
@@ -25,6 +25,7 @@ figure{margin:1.5em 0}
 img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
 figure svg{width:100%;height:auto}
 figcaption{color:var(--muted);font-size:.85rem;text-align:center;margin-top:4px}
+blockquote{margin:1em 0;padding:.2em 1em;border-left:4px solid var(--line);color:var(--muted)}
 .toc{border:1px solid var(--line);border-radius:8px;padding:12px 20px;margin:1.5em 0;background:#fbfcfd}
 .toc ul{margin:.3em 0;padding-left:1.2em}
 .note{font-size:.85rem;color:var(--muted)}
@@ -32,7 +33,7 @@ figcaption{color:var(--muted);font-size:.85rem;text-align:center;margin-top:4px}
 </style></head>
 <body><main>
 <h1 id="introduction-to-oracle-grid-infrastructure-asm-and-rac-26ai-concepts-and-a-hands-on-two-node-lab">Introduction to Oracle Grid Infrastructure, ASM and RAC 26ai: Concepts and a Hands-On Two-Node Lab</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-11-27 · Companion guide: <a href="oracle-gi-26ai-issues.html">Common Issues and Solutions</a></p>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-03 · Companion guide: <a href="Oracle_Grid_Infrastructure_26ai-Common_Issues_and_Solutions.html">Common Issues and Solutions</a></p>
 <nav class="toc"><strong>Contents</strong><ul><li><a href="#part-i-concepts">Part I — Concepts</a></li><li><a href="#1-what-oracle-grid-infrastructure-26ai-is">1. What Oracle Grid Infrastructure 26ai is</a></li><li><a href="#2-what-oracle-asm-is">2. What Oracle ASM is</a></li><li><a href="#3-what-oracle-rac-is">3. What Oracle RAC is</a></li><li><a href="#4-benefits">4. Benefits</a></li><li><a href="#5-downsides-and-caveats">5. Downsides and caveats</a></li><li><a href="#6-requirements-for-implementing-grid-infrastructure">6. Requirements for implementing Grid Infrastructure</a></li><li><a href="#part-ii-hands-on-lab">Part II — Hands-on lab</a></li><li><a href="#7-step-by-step-a-two-node-cluster-on-kvmqemu">7. Step by step: a two-node cluster on KVM/QEMU</a></li><li><a href="#part-iii-running-the-cluster">Part III — Running the cluster</a></li><li><a href="#8-running-the-cluster-day-to-day">8. Running the cluster day to day</a></li><li><a href="#9-glossary">9. Glossary</a></li><li><a href="#appendix-a-asm-command-reference">Appendix A — ASM command reference</a></li><li><a href="#appendix-b-add-disks-for-striping-or-mirroring-raid-with-asm">Appendix B — Add disks for striping or mirroring (RAID) with ASM</a></li><li><a href="#appendix-c-configure-load-balancing">Appendix C — Configure load balancing</a></li><li><a href="#appendix-d-lab-environment-and-kvm-details">Appendix D — Lab environment and KVM details</a></li><li><a href="#sources">Sources</a></li></ul></nav>
 
 <p>This guide is for an Oracle DBA who has worked with single-instance Oracle Database but has not worked with clusters. The guide explains what Oracle Grid Infrastructure (GI), Automatic Storage Management (ASM) and Real Application Clusters (RAC) are. Then an example of creating a two-node RAC database on one Linux PC is provided. Finally we walk-through how to run the cluster day to day. It has three parts:</p>
@@ -452,7 +453,7 @@ export GRID_HOME=/u01/app/26ai/grid   # Grid home; root&#39;s environment does n
 $GRID_HOME/root.sh               # 5–15 minutes per node</code></pre></div>
 <p>Return to the installer and click <strong>OK</strong>; it runs the configuration assistants and a final CVU check.</p>
 <p><em>Why:</em> <code>/u01/app/oraInventory/orainstRoot.sh</code> sets up the central Oracle Inventory on that node: it changes <code>/u01/app/oraInventory</code> to group <code>oinstall</code> with group read/write permissions, and creates <code>/etc/oraInst.loc</code>, the file that tells every later Oracle installer, OPatch and DBCA where the inventory is. The script is needed only once per server, by the first Oracle software installed there; the database installer in Step 17 reuses it. <code>$GRID_HOME/root.sh</code> on the first node creates the OCR and voting files in <code>CRS</code>, starts the stack and brings up the VIPs and SCAN listeners. Running root.sh on rac2 at the same time causes both nodes to try to form the cluster and one fails.</p>
-<h3 id="step-14-verfor-ify-the-cluster">Step 14 — Verfor ify the cluster</h3>
+<h3 id="step-14-verify-the-cluster">Step 14 — Verify the cluster</h3>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash"># As grid on either node
 $GRID_HOME/bin/crsctl check cluster -all          # CRS, CSS and EVM online on both nodes
 $GRID_HOME/bin/crsctl stat res -t                 # all resources ONLINE
@@ -789,14 +790,15 @@ $GRID_HOME/bin/crsctl stop cluster -all</code></pre></div>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash"># On the KVM host, as your normal user
 virsh shutdown rac1; virsh shutdown rac2
 until [ &quot;$(virsh domstate rac1)&quot; = &quot;shut off&quot; ] &amp;&amp; [ &quot;$(virsh domstate rac2)&quot; = &quot;shut off&quot; ]; do echo &quot;waiting for rac1 and rac2 to shut down...&quot;; sleep 5; done
-cd /VM
-qemu-img create -f raw -o preallocation=full data2.img 40G
-for d in mir1 mir2; do qemu-img create -f raw -o preallocation=full $d.img 20G; done
-for vm in rac1 rac2; do t=g; for d in data2 mir1 mir2; do
+# data2.img and mir2.img go in /KVM; mir1.img stays in /VM
+qemu-img create -f raw -o preallocation=full /KVM/data2.img 40G
+qemu-img create -f raw -o preallocation=full /VM/mir1.img 20G
+qemu-img create -f raw -o preallocation=full /KVM/mir2.img 20G
+for vm in rac1 rac2; do t=g; for p in /KVM/data2 /VM/mir1 /KVM/mir2; do d=$(basename $p)
 cat &gt; /tmp/$d.xml &lt;&lt;EOF
 &lt;disk type=&#39;file&#39; device=&#39;disk&#39;&gt;
   &lt;driver name=&#39;qemu&#39; type=&#39;raw&#39; cache=&#39;none&#39; io=&#39;native&#39; discard=&#39;unmap&#39;/&gt;
-  &lt;source file=&#39;/VM/$d.img&#39;/&gt;
+  &lt;source file=&#39;$p.img&#39;/&gt;
   &lt;target dev=&#39;vd$t&#39; bus=&#39;virtio&#39;/&gt;
   &lt;shareable/&gt;
   &lt;serial&gt;${d^^}&lt;/serial&gt;
@@ -916,7 +918,7 @@ $ORACLE_HOME/bin/srvctl status service -db racdb -service app_svc       # back o
 <h2 id="sources">Sources</h2>
 <ul><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/ladbi/oracle-ai-database-installation-checklist/operating-system-checklist-for-oracle-ai-database-installation-on-linux.html">Oracle: Operating System Checklist for Oracle AI Database Installation on Linux</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/cwlin/operating-system-requirements-for-x86-64-linux-platforms/supported-oracle-linux-10-distributions-for-x86-64.html">Oracle: Supported Oracle Linux 10 Distributions for x86-64 (Grid Infrastructure)</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/cwlin/oracle-grid-infrastructure-installation-checklist/server-hardware-checklist-for-oracle-grid-infrastructure.html">Oracle: Server Hardware Checklist for Oracle Grid Infrastructure</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/cwlin/configuring-storage-for-oracle-grid-infrastructure/configuring-storage-for-oracle-automatic-storage-management.html">Oracle: Configuring Storage for Oracle Automatic Storage Management (includes storage requirements)</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/cwlin/upgrading-oracle-grid-infrastructure/restrictions-for-oracle-grid-infrastructure-upgrades.html">Oracle: Restrictions for Oracle Grid Infrastructure Upgrades (ASMFD desupport)</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/26/cwlin/upgrading-oracle-grid-infrastructure/preparing-to-upgrade-an-existing-oracle-clusterware-installation.html">Oracle: Preparing to Upgrade an Existing Oracle Clusterware Installation (includes Removing GIMR)</a></p></li><li><p><a target="_blank" rel="noopener" href="https://www.oracle.com/database/technologies/oracle26ai-linux-downloads.html">Oracle AI Database 26ai downloads</a></p></li><li><p><a target="_blank" rel="noopener" href="https://database-box.blogspot.com/2025/12/oracle-rac-database-deployment-models.html?m=1">database-box: RAC deployment models in 26ai</a></p></li><li><p><a target="_blank" rel="noopener" href="https://docs.oracle.com/en/database/oracle/oracle-database/23/dblic/Licensing-Information.html">Oracle: Database Licensing Information User Manual, 26ai</a></p></li></ul>
 
-<p class="note">Snapshot of the live guide exported 2026-11-27. Written by Ed Spotnitz. Copy code copies only the command text.</p>
+<p class="note">Snapshot of the live guide exported 2026-12-03. Written by Ed Spotnitz. Copy code copies only the command text.</p>
 </main><script>
 document.querySelectorAll('.code').forEach(function(box){
   var btn=box.querySelector('.copy'), code=box.querySelector('code');
