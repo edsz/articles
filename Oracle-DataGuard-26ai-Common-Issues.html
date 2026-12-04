@@ -29,7 +29,7 @@ blockquote{margin:1em 0;padding:.2em 1em;border-left:4px solid var(--line);color
 </style></head>
 <body><main>
 <h1 id="oracle-data-guard-26ai-common-issues">Oracle Data Guard 26ai — Common Issues</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-03</p>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-04</p>
 <nav class="toc"><strong>Contents</strong><ul><li><a href="#how-to-troubleshoot">How to troubleshoot</a></li><li><a href="#a-kvm-host-and-vms">A. KVM host and VMs</a></li><li><a href="#b-oracle-software-install">B. Oracle software install</a></li><li><a href="#c-creating-the-primary-dbca">C. Creating the primary (DBCA)</a></li><li><a href="#d-primary-prep-and-oracle-net">D. Primary prep and Oracle Net</a></li><li><a href="#e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</a></li><li><a href="#f-data-guard-broker">F. Data Guard broker</a></li><li><a href="#g-redo-transport-and-apply-day-to-day">G. Redo transport and apply (day to day)</a></li><li><a href="#h-switchover-failover-reinstate-fsfo">H. Switchover, failover, reinstate, FSFO</a></li><li><a href="#i-snapshots-and-vm-operations">I. Snapshots and VM operations</a></li><li><a href="#error-code-index">Error code index</a></li></ul></nav>
 <p>Symptom → cause → fix tables for the two-server lab built in the
 <a href="Oracle-DataGuard-26ai-HowTo.html">How-To guide</a>. Problems are grouped by the
@@ -89,10 +89,15 @@ fix has a verification command and says <strong>which server it runs on</strong>
 (192.168.200.11), standby <code>proddb_stby</code> on <code>prod2.dg.lab</code> (192.168.200.12),
 <code>ORACLE_HOME=/u01/app/oracle/product/26ai/dbhome_1</code>. If your environment
 differs, substitute your names first.</p>
+<p>New to Data Guard? Terms such as <em>redo</em>, <em>apply lag</em> and <em>static registration</em> are defined in the How-To guide's <a href="Oracle-DataGuard-26ai-HowTo.html#glossary">Glossary</a>.</p>
 <p>Prompts show where a command runs: <code>host$</code> (KVM host), <code>root#</code> / <code>oracle$</code>
-(the named VM), <code>SQL&gt;</code> (SQL*Plus as <code>SYSDBA</code>), <code>DGMGRL&gt;</code> (broker, connected
-with <code>dgmgrl sys@&lt;alias&gt;</code>). In <code>DGMGRL&gt;</code> lines, text after <code>#</code> is a note,
-not part of the command.</p>
+(the named VM). Single statements in the tables keep a short prefix that
+names the tool: <code>SQL&gt;</code> (SQL*Plus as <code>SYSDBA</code>), <code>DGMGRL&gt;</code> (the broker) and
+<code>RMAN&gt;</code>. Run them as <code>oracle</code> the same way the How-To does, in a
+here-document: <code>sqlplus -s / as sysdba &lt;&lt;'EOF'</code>, <code>dgmgrl -silent /nolog
+&lt;&lt;EOF</code> (with <code>connect sys/${SYSPW}@PRODDB</code> as the first line) or
+<code>rman target / &lt;&lt;'EOF'</code>, then the statement, then <code>EOF</code>. In <code>DGMGRL&gt;</code>
+lines, text after <code>#</code> is a note, not part of the command.</p>
 <hr />
 <h2 id="how-to-troubleshoot">How to troubleshoot</h2>
 <ol>
@@ -193,16 +198,40 @@ hour.)</p>
 </thead>
 <tbody>
 <tr>
+<td><code>virsh net-list</code> or <code>virsh list --all</code> is empty, or "network 'dglab' not found", although the network or VM exists</td>
+<td><code>virsh</code> is connected to <code>qemu:///session</code> (your private, per-user libvirt), not the host's <code>qemu:///system</code>. This is the default for a user other than root.</td>
+<td><code>host$ export LIBVIRT_DEFAULT_URI=qemu:///system</code> and add it to <code>~/.bashrc</code> (How-To section 2). Anything already created under <code>qemu:///session</code> must be created again.</td>
+<td><code>host$ virsh uri</code> shows <code>qemu:///system</code>.</td>
+</tr>
+<tr>
+<td><code>virsh</code>: "authentication unavailable: no polkit agent available" or "Permission denied" on <code>qemu:///system</code></td>
+<td>Your user isn't in the <code>libvirt</code> group, or you haven't logged in again since being added.</td>
+<td>Have an administrator run <code>usermod -aG libvirt &lt;user&gt;</code>, then log out and back in.</td>
+<td><code>host$ id -nG</code> lists <code>libvirt</code>; <code>host$ virsh -c qemu:///system list</code> works.</td>
+</tr>
+<tr>
 <td><code>virt-install</code>: "Cannot access storage file ... Permission denied"</td>
-<td>The ISO is in your home directory, which <code>qemu</code> can't read (permissions or SELinux label).</td>
-<td>Move it to <code>/var/lib/libvirt/images/iso/</code> (How-To 2.2).</td>
-<td><code>host$ ls -lZ /var/lib/libvirt/images/iso/OL9.iso</code> shows a <code>virt_image_t</code> or <code>virt_content_t</code> label.</td>
+<td>The ISO is in your home directory, which <code>qemu</code> can't read (permissions or AppArmor).</td>
+<td>Upload it into the <code>VM</code> pool with <code>virsh vol-upload</code> (How-To 2.2).</td>
+<td><code>host$ virsh vol-list VM</code> lists <code>OL9.iso</code> at <code>/VM/OL9.iso</code>.</td>
+</tr>
+<tr>
+<td><code>virt-install</code> or <code>virsh vol-create-as</code>: "Storage pool not found", or the disk path isn't in a pool</td>
+<td>The <code>VM</code> pool wasn't created or isn't running (for example after a host reboot without autostart).</td>
+<td><code>host$ virsh pool-start VM</code> then <code>virsh pool-autostart VM</code> (How-To 2.2).</td>
+<td><code>host$ virsh pool-info VM</code> shows <code>State: running</code> and <code>Autostart: yes</code>.</td>
+</tr>
+<tr>
+<td>A VM won't start: "Permission denied" on a file in <code>/VM</code>, and <code>journalctl -k</code> shows <code>apparmor="DENIED"</code> for that file</td>
+<td>The VM's AppArmor profile doesn't allow the path. libvirt adds each disk listed in the VM's definition automatically, but not files it can't see from there (for example a backing file, or a disk edited into the XML by hand).</td>
+<td>Allow <code>/VM</code> for every VM (needs root): <code>sudo sh -c "echo '/VM/** rwk,' &gt;&gt; /etc/apparmor.d/local/abstractions/libvirt-qemu"</code> then <code>sudo systemctl restart libvirtd</code>.</td>
+<td><code>host$ virsh start prod</code> works and no new <code>apparmor="DENIED"</code> lines appear in <code>journalctl -k</code>.</td>
 </tr>
 <tr>
 <td><code>virt-install</code>: "network 'dglab' is not active"</td>
 <td>The network was defined but not started, or not set to autostart after a host reboot.</td>
-<td><code>host$ sudo virsh net-start dglab</code> then <code>sudo virsh net-autostart dglab</code>.</td>
-<td><code>host$ sudo virsh net-list --all</code> shows <code>dglab active yes</code>.</td>
+<td><code>host$ virsh net-start dglab</code> then <code>virsh net-autostart dglab</code>.</td>
+<td><code>host$ virsh net-list --all</code> shows <code>dglab active yes</code>.</td>
 </tr>
 <tr>
 <td>Installer drops to the interactive menu instead of running the kickstart</td>
@@ -214,18 +243,18 @@ hour.)</p>
 <td>Kickstart error "Unable to allocate requested partition scheme"</td>
 <td>The VM doesn't have four disks (<code>vda</code>–<code>vdd</code>), or a disk is smaller than the partitions need.</td>
 <td>Check the four <code>--disk</code> lines (How-To 2.4). Delete the VM and its disks, then reinstall.</td>
-<td><code>host$ sudo virsh domblklist prod</code> lists <code>vda vdb vdc vdd</code>.</td>
+<td><code>host$ virsh domblklist prod</code> lists <code>vda vdb vdc vdd</code>.</td>
 </tr>
 <tr>
 <td>Nothing shows on the console during the install</td>
 <td><code>--graphics none</code> without <code>console=ttyS0</code> in <code>--extra-args</code>.</td>
 <td>Add <code>console=ttyS0,115200n8</code> to <code>--extra-args</code>.</td>
-<td><code>host$ sudo virsh console prod</code> shows the installer.</td>
+<td><code>host$ virsh console prod</code> shows the installer.</td>
 </tr>
 <tr>
 <td><code>dnf</code> fails inside a VM; can't reach the internet</td>
 <td>NAT not working: wrong gateway or nameserver, or IP forwarding / the firewall on the host.</td>
-<td>The gateway and nameserver must both be <code>192.168.200.1</code> (kickstart <code>network</code> line). On the host, check <code>sysctl net.ipv4.ip_forward</code> is <code>1</code>.</td>
+<td>The gateway and nameserver must both be <code>192.168.200.1</code> (kickstart <code>network</code> line). On the Ubuntu host, check <code>sysctl net.ipv4.ip_forward</code> is <code>1</code>, and that <code>ufw</code> isn't dropping forwarded traffic: with <code>ufw</code> enabled, set <code>DEFAULT_FORWARD_POLICY="ACCEPT"</code> in <code>/etc/default/ufw</code> (or add <code>ufw route allow</code> rules for <code>virbr-dg</code>), then <code>sudo ufw reload</code>.</td>
 <td><code>root# ping -c2 192.168.200.1</code> and <code>root# getent hosts yum.oracle.com</code> (both VMs).</td>
 </tr>
 <tr>
@@ -245,6 +274,12 @@ hour.)</p>
 <td>Memory was already fragmented when <code>sysctl</code> ran.</td>
 <td>Reboot the VM so the pages are reserved at boot.</td>
 <td><code>root# grep HugePages_Total /proc/meminfo</code> shows 8250 (that VM).</td>
+</tr>
+<tr>
+<td><code>cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>kvm-clock</code></td>
+<td>The kernel arguments <code>clocksource=tsc tsc=reliable</code> are missing (kickstart <code>bootloader --append</code> didn't include them).</td>
+<td><code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code> then reboot (How-To 3.5).</td>
+<td><code>root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code> (that VM).</td>
 </tr>
 <tr>
 <td><code>transparent_hugepage/enabled</code> still shows <code>[always]</code></td>
@@ -279,6 +314,12 @@ hour.)</p>
 </thead>
 <tbody>
 <tr>
+<td><code>PRVE-10350</code> Current clock source is not set to the expected value [Expected = "tsc" ; Found = "kvm-clock"]</td>
+<td>The VM uses KVM's default clock source; Oracle's check expects the CPU's TSC.</td>
+<td>If <code>/sys/devices/system/clocksource/clocksource0/available_clocksource</code> lists <code>tsc</code>: <code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code>, reboot, and run the check again (How-To 3.5). If it doesn't, leave <code>kvm-clock</code>: the check is IGNORABLE.</td>
+<td><code>root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code>, then <code>oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp</code> passes (that server).</td>
+</tr>
+<tr>
 <td><code>[INS-13013]</code> / <code>[INS-13014]</code> target environment does not meet requirements</td>
 <td>A prerequisite check failed: kernel parameter, limit, package, swap, hostname.</td>
 <td>Read the failed checks in the installer log (<code>/u01/app/oraInventory/logs/</code>) and fix each one (How-To 3.5 table). Don't use <code>-ignorePrereqFailure</code>.</td>
@@ -301,6 +342,12 @@ hour.)</p>
 <td><code>root.sh</code> wasn't run, so the <code>oracle</code> binary isn't setuid.</td>
 <td><code>root# /u01/app/oracle/product/26ai/dbhome_1/root.sh</code></td>
 <td><code>oracle$ ls -l $ORACLE_HOME/bin/oracle</code> shows <code>-rwsr-s--x</code> (that server).</td>
+</tr>
+<tr>
+<td><code>[WARNING] [INS-32047]</code> The location (/u01/app/oraInventory) specified for the central inventory is not empty</td>
+<td>Expected: the 3.5 prerequisite check (or an earlier install attempt) wrote logs into <code>/u01/app/oraInventory/logs</code>.</td>
+<td>Nothing to fix. Let the install continue, and don't empty the inventory directory.</td>
+<td>The installer ends with <code>Successfully Setup Software</code> (that server).</td>
 </tr>
 <tr>
 <td><code>/etc/oraInst.loc</code> missing; a later <code>opatch</code> or install can't find the inventory</td>
@@ -870,7 +917,7 @@ hour.)</p>
 <td><code>virsh snapshot-create-as</code> fails ("internal snapshot ... not supported")</td>
 <td>The VM uses UEFI firmware or raw disks; internal snapshots need qcow2 and BIOS.</td>
 <td>Use qcow2 disks (How-To 2.4), or take external snapshots with <code>--disk-only</code>.</td>
-<td><code>host$ sudo virsh snapshot-list prod</code> lists the new snapshot.</td>
+<td><code>host$ virsh snapshot-list prod</code> lists the new snapshot.</td>
 </tr>
 <tr>
 <td>Snapshot of running databases needs instance recovery after revert</td>
