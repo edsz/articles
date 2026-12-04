@@ -94,7 +94,7 @@ differs, substitute your names first.</p>
 (the named VM). Single statements in the tables keep a short prefix that
 names the tool: <code>SQL&gt;</code> (SQL*Plus as <code>SYSDBA</code>), <code>DGMGRL&gt;</code> (the broker) and
 <code>RMAN&gt;</code>. Run them as <code>oracle</code> the same way the How-To does, in a
-here-document: <code>sqlplus -s / as sysdba &lt;&lt;'EOF'</code>, <code>dgmgrl -silent /nolog
+here-document: <code>sqlplus -s / as sysdba &lt;&lt;'EOF'</code>, <code>dgmgrl -silent
 &lt;&lt;EOF</code> (with <code>connect sys/${SYSPW}@PRODDB</code> as the first line) or
 <code>rman target / &lt;&lt;'EOF'</code>, then the statement, then <code>EOF</code>. In <code>DGMGRL&gt;</code>
 lines, text after <code>#</code> is a note, not part of the command.</p>
@@ -216,6 +216,12 @@ hour.)</p>
 <td><code>host$ virsh vol-list VM</code> lists <code>OL9.iso</code> at <code>/VM/OL9.iso</code>.</td>
 </tr>
 <tr>
+<td><code>virt-install</code>: "Error validating install location: Could not find an installable distribution at URL '/VM/OL9.iso'" (often on a later install, such as obs)</td>
+<td><code>virt-install --location</code> reads the ISO as your Linux user, and you can't read it: <code>ls -l /VM/OL9.iso</code> shows <code>-rw-------</code>, owned by root or <code>libvirt-qemu</code>. <code>vol-create-as</code> makes volumes with mode 0600, and libvirt changes the owner while a VM uses the ISO.</td>
+<td>Make sure no VM still has it attached (<code>virsh domblklist &lt;vm&gt;</code> shows <code>-</code> for <code>sda</code>), then <code>host$ virsh vol-delete OL9.iso --pool VM</code> and create it again with mode 0644 (the <code>vol-create</code> and <code>vol-upload</code> box in How-To 2.2). No <code>sudo</code> needed. If you have <code>sudo</code>, this also works and is faster: <code>host$ sudo chown $USER:libvirt-qemu /VM/OL9.iso &amp;&amp; sudo chmod 0644 /VM/OL9.iso</code>. Without the <code>chmod</code>, the error comes back after the next install, because libvirt sets the owner back to <code>libvirt-qemu</code>.</td>
+<td><code>host$ head -c1 /VM/OL9.iso &gt;/dev/null &amp;&amp; echo readable</code> prints <code>readable</code> (KVM host).</td>
+</tr>
+<tr>
 <td><code>virt-install</code> or <code>virsh vol-create-as</code>: "Storage pool not found", or the disk path isn't in a pool</td>
 <td>The <code>VM</code> pool wasn't created or isn't running (for example after a host reboot without autostart).</td>
 <td><code>host$ virsh pool-start VM</code> then <code>virsh pool-autostart VM</code> (How-To 2.2).</td>
@@ -226,6 +232,18 @@ hour.)</p>
 <td>The VM's AppArmor profile doesn't allow the path. libvirt adds each disk listed in the VM's definition automatically, but not files it can't see from there (for example a backing file, or a disk edited into the XML by hand).</td>
 <td>Allow <code>/VM</code> for every VM (needs root): <code>sudo sh -c "echo '/VM/** rwk,' &gt;&gt; /etc/apparmor.d/local/abstractions/libvirt-qemu"</code> then <code>sudo systemctl restart libvirtd</code>.</td>
 <td><code>host$ virsh start prod</code> works and no new <code>apparmor="DENIED"</code> lines appear in <code>journalctl -k</code>.</td>
+</tr>
+<tr>
+<td>After <code>virt-install</code> finishes, <code>virsh list --all</code> shows the new VM <code>shut off</code></td>
+<td>During the install the VM is set to power off instead of rebooting. <code>virt-install</code> restarts it only if you stayed attached to the console; if you pressed <code>Ctrl+]</code>, it stays off. Nothing is wrong with the install.</td>
+<td><code>host$ virsh start &lt;vm&gt;</code> (How-To 2.4, or 9.7 for obs).</td>
+<td><code>host$ virsh domstate &lt;vm&gt;</code> shows <code>running</code>, and <code>ssh root@&lt;vm&gt;.dg.lab hostname</code> works (KVM host).</td>
+</tr>
+<tr>
+<td>On the KVM host, <code>ping</code> or <code>ssh</code> says "obs.dg.lab: Name or service not known" (or <code>prod</code>/<code>prod2</code>), although the VM is running and its IP answers</td>
+<td>The <code>dglab</code> network's DNS (<code>virsh net-update ... dns-host</code>) answers only the VMs. The host resolves lab names from its own <code>/etc/hosts</code>, which doesn't list that VM.</td>
+<td><code>host$ sudo sh -c "echo '192.168.200.13 obs.dg.lab obs' &gt;&gt; /etc/hosts"</code> (use the VM's own address and names; How-To 2.1 and 9.7).</td>
+<td><code>host$ getent hosts obs.dg.lab</code> returns 192.168.200.13 (KVM host).</td>
 </tr>
 <tr>
 <td><code>virt-install</code>: "network 'dglab' is not active"</td>
@@ -462,8 +480,8 @@ hour.)</p>
 <td><code>select bytes/1024/1024 from v$standby_log</code> all 1024 on both; <code>v$log</code> also 1024.</td>
 </tr>
 <tr>
-<td><code>TNS-12541: no listener</code></td>
-<td>The listener isn't started on the target server, or port 1521 is blocked.</td>
+<td><code>TNS-12541: no listener</code> / <code>ORA-12541: Cannot connect. No listener at host ... port 1521</code> (often right after a VM restart or snapshot revert)</td>
+<td>The listener isn't started on the target server (it doesn't start at boot in this lab), or port 1521 is blocked.</td>
 <td><code>oracle$ lsnrctl start</code> on the target; <code>root# firewall-cmd --permanent --add-port=1521/tcp &amp;&amp; firewall-cmd --reload</code>.</td>
 <td><code>oracle$ tnsping PRODDB_STBY</code> returns OK (from the <strong>other</strong> server).</td>
 </tr>
@@ -562,6 +580,12 @@ hour.)</p>
 <td><code>ls -ld</code> on both directories shows <code>oracle</code> as owner (prod2).</td>
 </tr>
 <tr>
+<td><code>startup</code> on the standby shows <code>ORA-32004: obsolete or deprecated parameter(s) specified for RDBMS instance</code>, but the instance starts</td>
+<td>The duplicate set <code>AUDIT_FILE_DEST</code>, which is deprecated in 26ai (older versions of the How-To did this). Find it with <code>select name, value from v$parameter where isdeprecated = 'TRUE' and isdefault = 'FALSE';</code></td>
+<td>On prod2: <code>alter system reset audit_file_dest scope=spfile;</code> then restart the standby at the next convenient time (<code>shutdown immediate</code>, <code>startup mount</code>). Keep the <code>adump</code> directory: it's the default location.</td>
+<td>The <code>isdeprecated</code> query returns <code>no rows selected</code>, and the next <code>startup mount</code> shows no <code>ORA-32004</code> (prod2).</td>
+</tr>
+<tr>
 <td><code>ORA-09925: Unable to create audit trail file</code></td>
 <td>The audit directory doesn't exist.</td>
 <td><code>oracle$ mkdir -p /u01/app/oracle/admin/proddb_stby/adump</code></td>
@@ -608,6 +632,12 @@ hour.)</p>
 <td>Not created as a standby duplicate (<code>for standby</code> missing), or DBCA was run on prod2.</td>
 <td>Rebuild: clean prod2 and redo How-To section 6.</td>
 <td><code>select dbid from v$database</code> matches (prod and prod2).</td>
+</tr>
+<tr>
+<td><code>alter database flashback on</code> on the new standby fails with <code>ORA-38706</code> / <code>ORA-38788: More standby database recovery is needed</code></td>
+<td>The standby's datafiles, fresh from the RMAN duplicate, still need redo applied before they're consistent, and Redo Apply hasn't run yet.</td>
+<td>Leave Flashback off until the broker is enabled and Redo Apply is running (How-To 7.4), then run <code>alter database flashback on</code> on prod2. If that gives <code>ORA-01153</code>, set <code>APPLY-OFF</code> in <code>DGMGRL</code>, turn Flashback on, then <code>APPLY-ON</code>.</td>
+<td><code>select flashback_on from v$database</code> is <code>YES</code> (prod2).</td>
 </tr>
 </tbody>
 </table>
@@ -668,14 +698,14 @@ hour.)</p>
 <tr>
 <td><code>ORA-16714</code> / <code>ORA-16792</code>: property value is inconsistent with the member setting</td>
 <td>A broker-managed parameter was changed with <code>ALTER SYSTEM</code>.</td>
-<td><code>DGMGRL&gt; show database proddb InconsistentLogXptProps;</code> (redo transport properties) and <code>DGMGRL&gt; validate database proddb_stby spfile;</code> (parameter differences) name it. Set the value back through <code>DGMGRL</code> (<code>edit database ... set property ...</code>). The older <code>InconsistentProperties</code> property isn't in the 26ai broker documentation.</td>
+<td><code>DGMGRL&gt; show database proddb InconsistentLogXptProps;</code> (redo transport properties) and <code>DGMGRL&gt; validate database proddb_stby spfile;</code> (parameter differences) name it. Set the value back through <code>DGMGRL</code> (<code>edit database ... set property ...</code>). The older <code>InconsistentProperties</code> property isn't in 26ai: <code>show database ... InconsistentProperties</code> fails with <code>ORA-16606: unable to find property</code>.</td>
 <td><code>show configuration</code> is <code>SUCCESS</code>; <code>InconsistentLogXptProps</code> lists nothing.</td>
 </tr>
 <tr>
 <td><code>ORA-16809: multiple warnings detected</code> / <code>ORA-16810: multiple errors or warnings detected</code></td>
-<td>A summary code.</td>
-<td><code>DGMGRL&gt; show database &lt;name&gt;;</code> lists the real ones. Fix the oldest.</td>
-<td><code>show configuration</code> is <code>SUCCESS</code>.</td>
+<td>A summary code. Right after a switchover, failover or reinstatement it's often a stale status recorded while a database was restarting (note <code>status updated NN seconds ago</code>).</td>
+<td>Run <code>show configuration</code> again after a minute. If it stays, <code>DGMGRL&gt; show database &lt;name&gt;;</code> and <code>show database &lt;name&gt; StatusReport;</code> list the real errors. Fix the oldest.</td>
+<td><code>show configuration</code> is <code>SUCCESS</code>; <code>show database &lt;name&gt;</code> shows <code>Database Status: SUCCESS</code>.</td>
 </tr>
 <tr>
 <td><code>validate static connect identifier</code> fails</td>
@@ -688,6 +718,12 @@ hour.)</p>
 <td>OS authentication gives <code>DGMGRL</code> no credentials for the <strong>other</strong> database.</td>
 <td>Always connect with <code>dgmgrl sys@PRODDB</code> (or <code>sys@PRODDB_STBY</code>).</td>
 <td>The command completes.</td>
+</tr>
+<tr>
+<td><code>dgmgrl</code> prints <code>Invalid option.</code> and the <code>CONNECT</code> syntax help, then continues (often with <code>Connected to "proddb"</code> after it)</td>
+<td><code>dgmgrl</code> was started with <code>/nolog</code>. That's a SQL*Plus option: <code>DGMGRL</code> reads <code>/nolog</code> as a connect string, rejects it, and then runs the here-document's own <code>connect</code> line. Earlier versions of the How-To had this.</td>
+<td>Start it as <code>dgmgrl -silent &lt;&lt;EOF</code>, without <code>/nolog</code>. Nothing needs undoing: the commands after the <code>connect</code> line ran normally.</td>
+<td>The box prints <code>Connected to "proddb"</code> with no <code>Invalid option.</code> (either server).</td>
 </tr>
 </tbody>
 </table>
@@ -871,15 +907,21 @@ hour.)</p>
 </tr>
 <tr>
 <td><code>ORA-16817: unsynchronized fast-start failover configuration</code> / <code>ORA-16829: fast-start failover configuration is lagging</code></td>
-<td>The target is behind the lag limit or not receiving redo, so FSFO won't fire.</td>
-<td>Fix transport and apply (stage G).</td>
-<td><code>show configuration</code> is <code>SUCCESS</code>; FSFO status <code>TARGET UNDER LAG LIMIT</code> / <code>SYNCHRONIZED</code>.</td>
+<td>The target is behind the lag limit (<code>FastStartFailoverLagLimit</code>, 30 s) or isn't receiving redo, so FSFO won't fire. For a few minutes after a reinstatement or a large batch job this is normal, while the standby catches up.</td>
+<td>Wait a few minutes. If it persists, run <code>show database proddb;</code> against the standby. If <code>Intended State</code> isn't <code>APPLY-ON</code>, run <code>edit database proddb set state=APPLY-ON;</code>. If <code>Transport Lag</code> keeps growing, fix transport (stage G).</td>
+<td><code>show configuration</code> is <code>SUCCESS</code>; <code>show database &lt;standby&gt;</code> shows <code>Apply Lag</code> and <code>Transport Lag</code> of a few seconds (DGMGRL, either server).</td>
 </tr>
 <tr>
 <td>FSFO failed over during planned maintenance</td>
 <td>FSFO was still enabled when the primary was taken down on purpose.</td>
 <td>Reinstate (above). Next time, <code>DGMGRL&gt; disable fast_start failover;</code> before the maintenance.</td>
 <td><code>show fast_start failover</code> shows <code>Disabled</code> before the maintenance.</td>
+</tr>
+<tr>
+<td><code>start observer</code> on obs fails with <code>ORA-12154</code> / <code>ORA-12541</code>, or <code>show fast_start failover</code> shows no observer</td>
+<td>obs has no <code>tnsnames.ora</code> (or an old copy), the listener on the target isn't running, or <code>obs.dg.lab</code> can't reach port 1521 on prod/prod2.</td>
+<td>Copy <code>tnsnames.ora</code> from prod to obs (How-To 9.7), start the listeners, and start the observer again inside <code>tmux</code> on obs.</td>
+<td><code>oracle$ tnsping PRODDB</code> and <code>tnsping PRODDB_STBY</code> return OK (obs); <code>show fast_start failover</code> lists <code>obs1</code> (any server).</td>
 </tr>
 </tbody>
 </table>
@@ -903,8 +945,8 @@ hour.)</p>
 </tr>
 <tr>
 <td>After a host reboot, nothing is running</td>
-<td>This lab doesn't start the databases at boot.</td>
-<td><code>SQL&gt; startup</code> on prod, then <code>SQL&gt; startup mount</code> on prod2. Start the listeners if needed.</td>
+<td>This lab doesn't start the VMs, listeners or databases at boot.</td>
+<td><code>host$ virsh start prod; virsh start prod2</code> (and <code>virsh start obs</code> if you use Fast-Start Failover). Then on both servers <code>oracle$ lsnrctl start</code>, <code>SQL&gt; startup</code> on prod, and <code>SQL&gt; startup mount</code> on prod2.</td>
 <td><code>DGMGRL&gt; show configuration;</code> is <code>SUCCESS</code> within a minute or two.</td>
 </tr>
 <tr>
@@ -912,6 +954,12 @@ hour.)</p>
 <td>The paused VM's clock and connections stalled.</td>
 <td>Wait for transport to reconnect. If the clock drifted, <code>root# chronyc makestep</code> on that VM.</td>
 <td><code>chronyc tracking</code> is normal; <code>show configuration</code> is <code>SUCCESS</code>.</td>
+</tr>
+<tr>
+<td><code>virsh start</code> after a snapshot: "error: Domain is already active"</td>
+<td>The snapshot commands ran before the VM finished shutting down (<code>virsh shutdown</code> returns immediately), so the snapshot was taken of a <strong>running</strong> VM, mid-shutdown.</td>
+<td>Wait until the VM is shut off, delete that snapshot and take it again: <code>host$ virsh snapshot-delete prod &lt;name&gt;</code>, then <code>host$ virsh snapshot-create-as prod &lt;name&gt; "&lt;description&gt;"</code> and <code>host$ virsh start prod</code>. Use the wait loop from the How-To snapshot steps.</td>
+<td><code>host$ virsh snapshot-info prod &lt;name&gt;</code> shows <code>State: shutoff</code>.</td>
 </tr>
 <tr>
 <td><code>virsh snapshot-create-as</code> fails ("internal snapshot ... not supported")</td>
@@ -1177,6 +1225,16 @@ hour.)</p>
 <td><code>ORA-38706</code>, <code>ORA-38709</code></td>
 <td>D</td>
 <td>Can't turn on Flashback (no recovery area)</td>
+</tr>
+<tr>
+<td><code>ORA-32004</code></td>
+<td>E</td>
+<td>Deprecated parameter in the standby's spfile (<code>AUDIT_FILE_DEST</code>)</td>
+</tr>
+<tr>
+<td><code>ORA-38706</code>, <code>ORA-38788</code></td>
+<td>E</td>
+<td>Can't turn on Flashback on the new standby yet (needs Redo Apply first)</td>
 </tr>
 <tr>
 <td><code>RMAN-04006</code></td>

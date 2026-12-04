@@ -513,7 +513,8 @@ the commands.
 | Primary server | `prod.dg.lab` — 192.168.200.11 |
 | Standby server | `prod2.dg.lab` — 192.168.200.12 |
 | KVM host | Ubuntu (LTS release) with KVM/QEMU/libvirt |
-| OS (both VMs) | Oracle Linux 9 |
+| OS (all VMs) | Oracle Linux 9 |
+| Observer (optional, section 9.7) | `obs.dg.lab` — 192.168.200.13: 2 vCPU, 4 GB RAM, no database |
 | VM size (each) | 32 GB RAM, 8 vCPU, 16 GB swap |
 | VM storage | `/VM` on the KVM host (libvirt storage pool `VM`), for the ISO and all VM disks |
 | Database | `proddb` — CDB with one PDB, `pdb1` |
@@ -573,8 +574,11 @@ again in each section that needs it):
 
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+```
+
+```bash
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 EOF
 ```
@@ -583,10 +587,16 @@ EOF
   under each box (**What to look for**), not inside it.
 - RMAN boxes that only use the local database connect with
   `rman target /` and a quoted `<<'EOF'`.
+- The `read -rsp` command (the **password box**) is always in a box of
+  its own. Paste it, press Enter, then type the password. If it were
+  pasted together with other lines, `read` would take the *next pasted
+  line* as the password.
 - `SYSPW` exists only in the shell where you set it. A new terminal, a
-  new `ssh` login or a new `tmux` session needs the `read` again. If a
-  box fails with `ORA-01017`, check it's set: `echo ${#SYSPW}` prints
-  the password's length, not `0`.
+  new `ssh` login, a new `tmux` session or a VM restart needs the
+  password box again. If it isn't set, a box stops at once with
+  `SYSPW: is not set, run the password box first` instead of connecting.
+  If a box fails with `ORA-01017`, check the value: `echo ${#SYSPW}`
+  prints the password's length.
 - For `DGMGRL` and RMAN, choose a `SYS` password made of letters, digits
   and `_` only, because it's placed after `sys/` without quotes.
 
@@ -624,7 +634,7 @@ requirement, not a wrong command later on.
 
 | Item | Minimum | Recommended | Why |
 | --- | --- | --- | --- |
-| RAM | 72 GB | 96 GB+ | Two 32 GB guests (64 GB) plus the host OS. Overcommitting memory makes the guests swap, and Oracle with a swapping SGA looks like a hang. |
+| RAM | 72 GB | 96 GB+ | Two 32 GB guests (64 GB) plus the host OS, and 4 GB more for the optional observer VM (section 9.7). Overcommitting memory makes the guests swap, and Oracle with a swapping SGA looks like a hang. |
 | CPU | 8 cores / 16 threads, VT-x or AMD-V | 12+ cores | 16 vCPUs in total across the guests. Overcommit is OK for a lab, but redo apply on the standby is CPU-bound during catch-up. |
 | Free disk (in `/VM`) | 500 GB | 600 GB+ on SSD/NVMe | Two VMs × (OS + software + datafiles + recovery area). Redo write latency on slow disks shows up directly as commit time and apply lag. |
 | Virtualization | Ubuntu packages `qemu-system-x86`, `libvirt-daemon-system`, `libvirt-clients`, `virtinst`, `libosinfo-bin` | — | QEMU/KVM, the libvirt daemon, `virsh`, `virt-install` and `osinfo-query`: used to create and manage the two guests. |
@@ -635,13 +645,15 @@ If they aren't installed yet, install them once. This, and adding your
 user to the `libvirt` group, are the only host steps that need `sudo`;
 log out and back in afterwards so the group membership takes effect:
 
+On the **KVM host**:
+
 ```bash
 host$ sudo apt update
 host$ sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients virtinst libosinfo-bin
 host$ sudo usermod -aG libvirt $USER
 ```
 
-Verify:
+Verify on the **KVM host**:
 
 ```bash
 host$ grep -cE 'vmx|svm' /proc/cpuinfo        # > 0 = hardware virtualization present
@@ -678,6 +690,8 @@ a lab primary stops (`ORA-00257` / `ORA-19809`).
 
 Verify (both servers):
 
+On **prod** and **prod2**:
+
 ```bash
 root# cat /etc/oracle-release                  # Oracle Linux Server release 9.x
 root# uname -r                                 # ...el9uek... = UEK kernel
@@ -710,6 +724,8 @@ under load. If you change the SGA, set `vm.nr_hugepages` to
 
 Verify (both servers):
 
+On **prod** and **prod2**:
+
 ```bash
 root# id oracle                                         # same uid/gid on both
 root# getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
@@ -733,6 +749,8 @@ root# getenforce
 | Installation | Software only on `prod2`. No database is created there. | RMAN `DUPLICATE` builds the standby database. Running DBCA on the standby just creates something you have to delete. |
 
 Verify (both servers):
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ $ORACLE_HOME/OPatch/opatch lspatches   # identical output on prod and prod2
@@ -863,6 +881,8 @@ need it.
 Point `virsh` and `virt-install` at the system libvirt instance for your
 login, once:
 
+On the **KVM host**:
+
 ```bash
 host$ echo 'export LIBVIRT_DEFAULT_URI=qemu:///system' >> ~/.bashrc
 host$ source ~/.bashrc
@@ -882,6 +902,8 @@ what allows you to use it without `sudo`.
 The network `dglab` gives the lab its own 192.168.200.0/24 subnet with NAT
 to the outside (needed for `dnf`), and has libvirt's DNS answer for both
 hostnames. There is **no DHCP**: the kickstart sets static addresses.
+
+On the **KVM host**:
 
 ```bash
 host$ cat > dglab.xml <<'XML'
@@ -913,12 +935,14 @@ wrong answer.
 Optionally, add the two servers to the **host's** `/etc/hosts` so you can
 `ssh oracle@prod` from the host:
 
+On the **KVM host**:
+
 ```bash
 host$ echo '192.168.200.11 prod.dg.lab prod
 192.168.200.12 prod2.dg.lab prod2' | sudo tee -a /etc/hosts
 ```
 
-Verify:
+Verify on the **KVM host**:
 
 ```bash
 host$ virsh net-list --all                # dglab  active  yes (autostart)
@@ -942,6 +966,8 @@ download page.
 Create a libvirt storage pool named `VM` for the directory `/VM`. Libvirt
 creates the directory itself, so this needs no `sudo`:
 
+On the **KVM host**:
+
 ```bash
 host$ virsh pool-define-as VM dir --target /VM
 host$ virsh pool-build VM                     # creates /VM if it doesn't exist
@@ -952,13 +978,37 @@ host$ virsh pool-info VM                      # State: running, Autostart: yes
 
 Check the ISO, then copy it into the pool through libvirt:
 
+On the **KVM host**:
+
 ```bash
 host$ ISO=$(ls ~/Downloads/OracleLinux-R9-U*-x86_64-dvd.iso)
 host$ sha256sum "$ISO"                        # compare with the checksum on the download page
-host$ virsh vol-create-as VM OL9.iso $(stat -c %s "$ISO") --format raw
+host$ cat > ~/OL9-vol.xml <<EOF
+<volume>
+  <name>OL9.iso</name>
+  <capacity unit='bytes'>$(stat -c %s "$ISO")</capacity>
+  <target>
+    <format type='raw'/>
+    <permissions><mode>0644</mode></permissions>
+  </target>
+</volume>
+EOF
+host$ virsh vol-create VM ~/OL9-vol.xml
 host$ virsh vol-upload --pool VM OL9.iso "$ISO"
 host$ virsh vol-list VM                       # OL9.iso  /VM/OL9.iso
+host$ ls -l /VM/OL9.iso                       # -rw-r--r--
+host$ head -c1 /VM/OL9.iso >/dev/null && echo readable   # readable
 ```
+
+**Why mode 0644:** `virt-install --location` opens the ISO **as your
+Linux user** to copy the installer's kernel and initrd out of it, before
+libvirt is involved. A volume made with `virsh vol-create-as` gets mode
+0600, and once a VM has used the ISO libvirt may leave it owned by
+`libvirt-qemu`. Either way you can no longer read it, and the next
+`virt-install` fails with "Could not find an installable distribution".
+Libvirt changes the owner when a VM uses the file, but never the mode,
+so 0644 keeps the ISO readable for every later install (such as the
+observer VM in section 9.7).
 
 **Why a storage pool:** the `qemu` process must be able to read the ISO
 and disks. Files in your home directory are often blocked by permissions
@@ -976,11 +1026,15 @@ asks libvirt to create them.
 Generate a hash for the root password. **Don't put a plain-text password
 in the file.**
 
+On the **KVM host**:
+
 ```bash
 host$ openssl passwd -6                       # type the root password twice; copy the $6$... output
 ```
 
 Create `ks-prod.cfg`, replacing `REPLACE_WITH_HASH` with that output:
+
+On the **KVM host**:
 
 ```bash
 host$ cat > ks-prod.cfg <<'KS'
@@ -1031,6 +1085,8 @@ KS
 
 Make the `prod2` version by changing only the hostname and the IP address:
 
+On the **KVM host**:
+
 ```bash
 host$ sed -e 's/prod\.dg\.lab/prod2.dg.lab/g' \
           -e 's/192\.168\.200\.11/192.168.200.12/' ks-prod.cfg > ks-prod2.cfg
@@ -1051,6 +1107,8 @@ host$ diff ks-prod.cfg ks-prod2.cfg           # exactly 2 lines differ: the comm
 
 Optionally, validate the syntax (installing the package is the one step here that needs `sudo`):
 
+On the **KVM host**:
+
 ```bash
 host$ sudo apt install pykickstart && ksvalidator ks-prod.cfg && ksvalidator ks-prod2.cfg
 ```
@@ -1059,11 +1117,15 @@ host$ sudo apt install pykickstart && ksvalidator ks-prod.cfg && ksvalidator ks-
 
 Find the OS variant name your `virt-install` knows:
 
+On the **KVM host**:
+
 ```bash
 host$ osinfo-query os | grep -iE 'ol9|oraclelinux9'   # use ol9.0 if listed; otherwise rhel9.0
 ```
 
 Install **prod**:
+
+On the **KVM host**:
 
 ```bash
 host$ virt-install \
@@ -1085,6 +1147,8 @@ The installer runs in your terminal and reboots the VM when it finishes.
 Press `Ctrl+]` to detach from the console at any time. Then install
 **prod2** the same way, using `prod2` in the name and disk paths,
 `mac=...:12` and `ks-prod2.cfg`:
+
+On the **KVM host**:
 
 ```bash
 host$ virt-install \
@@ -1111,14 +1175,31 @@ host$ virt-install \
 | Fixed `mac=` | Keeps the interface identity stable across rebuilds and makes it easy to tell which VM is which in `virsh domiflist`. |
 | `console=ttyS0` + `--graphics none` | You can watch and drive the install from a plain terminal, and `virsh console` works afterwards. |
 
-Start both VMs automatically when the host boots:
+Start both VMs if the install left them shut off:
+
+On the **KVM host**:
 
 ```bash
-host$ virsh autostart prod
-host$ virsh autostart prod2
+host$ for vm in prod prod2; do [ "$(virsh domstate $vm)" = "shut off" ] && virsh start $vm; done
+host$ virsh list                              # prod and prod2: running
+host$ virsh dominfo prod | grep Autostart     # Autostart: disable
 ```
 
-Verify:
+**The VMs don't start when the host boots.** Each one takes 32 GB of
+RAM, so the lab starts only when you choose to run it, and the host's
+memory stays free the rest of the time. After a host reboot, start them
+yourself with `virsh start prod; virsh start prod2`, then start the
+listeners and databases (section 8.9). The `dglab` network and the `VM`
+storage pool are still set to autostart: they use almost no resources,
+and the VMs can't start without them. If you set a VM to autostart
+earlier, turn it off with `virsh autostart --disable <vm>`.
+
+**Why the start loop:** while `virt-install` is installing, the VM is
+set to power off rather than reboot. `virt-install` restarts it only if
+you're still attached to the console when the install finishes. If you
+detached with `Ctrl+]`, the VM is left shut off.
+
+Verify on the **KVM host**:
 
 ```bash
 host$ virsh list --all                    # prod and prod2: running
@@ -1135,6 +1216,8 @@ differ between the two servers say so.
 
 **Step 1: update the OS and install the Oracle preinstall package.**
 
+On **prod** and **prod2**:
+
 ```bash
 root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai
@@ -1149,6 +1232,8 @@ loads the new kernel.
 
 **Step 2: add both servers to `/etc/hosts`.**
 
+On **prod** and **prod2**:
+
 ```bash
 root# cat >> /etc/hosts <<'EOF2'
 192.168.200.11  prod.dg.lab   prod
@@ -1161,6 +1246,8 @@ resolution working even if the `dglab` network or its `dnsmasq` is
 restarted. You don't want a name lookup failure to stop redo transport.
 
 **Step 3: configure HugePages for the 16 GB SGA.**
+
+On **prod** and **prod2**:
 
 ```bash
 root# cat > /etc/sysctl.d/99-oracle-hugepages.conf <<'EOF2'
@@ -1177,6 +1264,8 @@ out. If `HugePages_Total` is below 8250 after `sysctl`, memory is already
 too fragmented to find enough free 2 MB blocks, and a reboot fixes it.
 
 **Step 4: create the Oracle directories.**
+
+On **prod** and **prod2**:
 
 ```bash
 root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
@@ -1215,10 +1304,22 @@ to, which helps avoid running a command on the wrong server.
 
 **Step 6 (optional): SSH keys for `oracle` between the servers.**
 
+On **prod** and **prod2**:
+
 ```bash
-oracle$ ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519      # on both servers
-oracle$ ssh-copy-id oracle@prod2.dg.lab                         # on prod
-oracle$ ssh-copy-id oracle@prod.dg.lab                          # on prod2
+oracle$ ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519
+```
+
+On **prod**:
+
+```bash
+oracle$ ssh-copy-id oracle@prod2.dg.lab
+```
+
+On **prod2**:
+
+```bash
+oracle$ ssh-copy-id oracle@prod.dg.lab
 ```
 
 *Why:* Data Guard doesn't need SSH (it uses Oracle Net), but section 6
@@ -1229,6 +1330,8 @@ step, and copying it again later, quick.
 
 Run this on **prod and on prod2**. Every line must give the expected
 result before you continue to section 3.
+
+On **prod** and **prod2**:
 
 ```bash
 root# hostname -f                                         # prod.dg.lab / prod2.dg.lab
@@ -1258,22 +1361,33 @@ more memory, and you won't know why.
 
 Shut down both VMs, snapshot them, and start them again:
 
+On the **KVM host**:
+
 ```bash
 host$ virsh shutdown prod; virsh shutdown prod2
-host$ virsh list --all                               # wait until both show "shut off"
+host$ for vm in prod prod2; do until [ "$(virsh domstate $vm)" = "shut off" ]; do sleep 5; done; done   # returns when both are shut off
 host$ virsh snapshot-create-as prod  os-ready "OL9 configured, no Oracle software"
 host$ virsh snapshot-create-as prod2 os-ready "OL9 configured, no Oracle software"
 host$ virsh start prod; virsh start prod2
 ```
 
+**Why the wait loop:** `virsh shutdown` only *asks* the guest to shut
+down and returns at once. The loop holds the box until each VM reports
+`shut off`, so the snapshot is taken of a stopped VM. If you paste the
+commands without waiting, `snapshot-create-as` snapshots the VM while it's
+still running (in the middle of shutting down), and `virsh start` then
+fails with `error: Domain is already active`.
+
 *Why:* if the software install or database creation goes wrong, you can
 go back to a clean, verified OS in seconds instead of reinstalling:
+
+On the **KVM host**:
 
 ```bash
 host$ virsh snapshot-revert prod os-ready     # (VM must be shut off)
 ```
 
-Verify:
+Verify on the **KVM host**:
 
 ```bash
 host$ virsh snapshot-list prod                # os-ready
@@ -1320,7 +1434,7 @@ download to the KVM host:
 Note the exact file names. The commands below use `<DB_ZIP>`,
 `<OPATCH_ZIP>` and `<RU_ZIP>` for them.
 
-Verify:
+Verify on the **KVM host**:
 
 ```bash
 host$ ls -lh <DB_ZIP> <OPATCH_ZIP>            # sizes match the download page
@@ -1333,9 +1447,13 @@ everything except the download.
 
 ### 3.2 Copy the software to both servers
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ mkdir -p /u01/stage                    # on prod and on prod2
 ```
+
+On the **KVM host**:
 
 ```bash
 host$ scp <DB_ZIP> <OPATCH_ZIP> oracle@prod.dg.lab:/u01/stage/
@@ -1346,11 +1464,15 @@ If you downloaded an RU, copy `<RU_ZIP>` to both servers as well.
 
 Verify (on prod and on prod2):
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ sha256sum /u01/stage/*.zip              # same values as on the host
 ```
 
 ### 3.3 Unzip the image into ORACLE_HOME (both servers)
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ echo $ORACLE_HOME                       # /u01/app/oracle/product/26ai/dbhome_1
@@ -1361,6 +1483,8 @@ oracle$ unzip -q /u01/stage/<DB_ZIP>
 
 Replace the bundled OPatch with the latest one:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ mv $ORACLE_HOME/OPatch $ORACLE_HOME/OPatch.orig
 oracle$ unzip -q /u01/stage/<OPATCH_ZIP> -d $ORACLE_HOME
@@ -1369,6 +1493,8 @@ oracle$ $ORACLE_HOME/OPatch/opatch version     # the new version, the same on bo
 
 *(Optional)* If you're applying a newer RU, unzip it to a staging
 directory now:
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ mkdir -p /u01/stage/ru && unzip -q /u01/stage/<RU_ZIP> -d /u01/stage/ru
@@ -1385,6 +1511,8 @@ leaves files with the wrong owner or a home the installer refuses.
 Start from the template that ships with the image, so the parameter names
 match your exact release:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ cp $ORACLE_HOME/install/response/db_install.rsp ~/db_swonly.rsp
 oracle$ grep -vE '^\s*(#|$)' ~/db_swonly.rsp    # list the parameter names your template uses
@@ -1392,6 +1520,8 @@ oracle$ grep -vE '^\s*(#|$)' ~/db_swonly.rsp    # list the parameter names your 
 
 Set these values. The names below are the 26ai names. If the `grep`
 above shows different names, set the matching ones instead.
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ cd ~ && sed -i \
@@ -1412,6 +1542,8 @@ oracle$ cd ~ && sed -i \
 
 Verify (the output must be the same on both servers):
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ grep -E '^(installOption|UNIX_GROUP_NAME|INVENTORY_LOCATION|ORACLE_HOME|ORACLE_BASE|installEdition|OS[A-Z]*DBA|OSOPER)=' ~/db_swonly.rsp
 ```
@@ -1427,6 +1559,8 @@ privilege, which can run Data Guard and broker operations without full
 `SYSDG` and `SYSBACKUP` connections between the servers depend on it.
 
 ### 3.5 Run the prerequisite checks (both servers)
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ cd $ORACLE_HOME
@@ -1449,6 +1583,8 @@ failures and where they're fixed:
 **Fixing `PRVE-10350` (clock source)** on a VM that's already installed.
 Run this on **each server that reports it**, as `root`:
 
+On **prod** and **prod2**:
+
 ```bash
 root# cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
 root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"
@@ -1457,6 +1593,8 @@ root# reboot
 
 After the reboot, verify (same server), then run the 3.5 check again as
 `oracle`:
+
+On **prod** and **prod2**:
 
 ```bash
 root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
@@ -1481,12 +1619,16 @@ as a warning (`[INS-13014]` ... optional requirements) and continues.
 
 Without an RU:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ cd $ORACLE_HOME
 oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp
 ```
 
 *(Optional)* With a newer RU, applied before the home is installed:
+
+On **prod** and **prod2**:
 
 ```bash
 oracle$ cd $ORACLE_HOME
@@ -1506,6 +1648,8 @@ contents to silence it.
 
 When the installer finishes, it lists the root scripts to run. Run them
 **as root, on the same server, in this order**:
+
+On **prod** and **prod2**:
 
 ```bash
 root# /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
@@ -1527,6 +1671,8 @@ them, the database starts but some connections fail with `ORA-27140`
 
 On **each** server:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ cat /etc/oraInst.loc                    # inventory_loc=/u01/app/oraInventory, inst_group=oinstall
 oracle$ ls -l $ORACLE_HOME/bin/oracle            # -rwsr-s--x ... oracle oinstall  (setuid + setgid bits set)
@@ -1536,6 +1682,8 @@ oracle$ $ORACLE_HOME/bin/orabase                 # /u01/app/oracle
 ```
 
 Then compare the two homes directly, **on prod**:
+
+On **prod**:
 
 ```bash
 oracle$ diff <($ORACLE_HOME/OPatch/opatch lspatches) \
@@ -1557,6 +1705,8 @@ between the servers.
 
 Keep the zips on the host for rebuilds. Free the space on the VMs:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ rm -rf /u01/stage                        # on prod and on prod2
 oracle$ rm -rf $ORACLE_HOME/OPatch.orig
@@ -1564,15 +1714,17 @@ oracle$ rm -rf $ORACLE_HOME/OPatch.orig
 
 Snapshot both VMs so you can go back to "software installed, no database":
 
+On the **KVM host**:
+
 ```bash
 host$ virsh shutdown prod; virsh shutdown prod2
-host$ virsh list --all                      # wait until both show "shut off"
+host$ for vm in prod prod2; do until [ "$(virsh domstate $vm)" = "shut off" ]; do sleep 5; done; done   # returns when both are shut off
 host$ virsh snapshot-create-as prod  sw-ready "26ai software installed, no database"
 host$ virsh snapshot-create-as prod2 sw-ready "26ai software installed, no database"
 host$ virsh start prod; virsh start prod2
 ```
 
-Verify:
+Verify on the **KVM host**:
 
 ```bash
 host$ virsh snapshot-list prod              # os-ready, sw-ready
@@ -1602,6 +1754,8 @@ database, `pdb1`, on **prod only**. Nothing in this section runs on prod2.
 
 ### 4.1 Before you start (prod)
 
+On **prod**:
+
 ```bash
 oracle$ hostname -f                              # prod.dg.lab  <- wrong server? stop here
 oracle$ echo $ORACLE_SID $ORACLE_HOME            # proddb /u01/app/oracle/product/26ai/dbhome_1
@@ -1612,15 +1766,21 @@ oracle$ grep -E 'HugePages_(Total|Free)' /proc/meminfo   # Total 8250, Free 8250
 DBCA takes 15–30 minutes. Run it inside `tmux` so a dropped SSH session
 doesn't kill it:
 
+On **prod**:
+
 ```bash
 root#   dnf -y install tmux                      # once
 ```
+
+On **prod**:
 
 ```bash
 oracle$ tmux new -s dbca                         # reattach later with: tmux attach -t dbca
 ```
 
 ### 4.2 Create the database with DBCA (prod)
+
+On **prod**:
 
 ```bash
 oracle$ dbca -silent -createDatabase \
@@ -1662,6 +1822,8 @@ revert to the `sw-ready` snapshot.
 
 ### 4.3 Open the PDB automatically (prod)
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 alter pluggable database pdb1 open;
@@ -1676,6 +1838,8 @@ restart of the CDB, and applications connecting to the `pdb1` service get
 
 ### 4.4 Verify the database (prod)
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -1689,6 +1853,8 @@ EOF
 
 Expected: `PRODDB  proddb  YES  ARCHIVELOG  READ WRITE  PRIMARY  NO  NO`.
 (`FORCE_LOGGING` and `FLASHBACK_ON` are turned on in section 5.)
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1717,6 +1883,8 @@ EOF
 
 Check the files and memory from the OS:
 
+On **prod**:
+
 ```bash
 oracle$ ls -l $ORACLE_HOME/dbs/                    # spfileproddb.ora and orapwproddb exist
 oracle$ grep -E 'HugePages_(Total|Free|Rsvd)' /proc/meminfo
@@ -1734,6 +1902,8 @@ it must exist before you go any further.
 
 A small table that you change on purpose makes it easy to prove, in
 section 8, that changes really reach the standby.
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1755,6 +1925,8 @@ EOF
 
 Shut the database down cleanly before taking the snapshot:
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 alter session set container = cdb$root;
@@ -1762,14 +1934,18 @@ shutdown immediate
 EOF
 ```
 
+On the **KVM host**:
+
 ```bash
 host$ virsh shutdown prod
-host$ virsh list --all                       # wait until prod shows "shut off"
+host$ for vm in prod; do until [ "$(virsh domstate $vm)" = "shut off" ]; do sleep 5; done; done   # returns when prod is shut off
 host$ virsh snapshot-create-as prod db-created "proddb created, before Data Guard prep"
 host$ virsh start prod
 ```
 
 Start the database again (this lab doesn't start it at boot):
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1812,6 +1988,8 @@ instance is only started in `NOMOUNT`.
 
 Start on prod with the database open:
 
+On **prod**:
+
 ```bash
 oracle$ hostname -f                               # prod.dg.lab
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1822,6 +2000,8 @@ EOF
 ```
 
 ### 5.1 Turn on force logging (prod)
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1837,6 +2017,8 @@ someone reads them on the standby, or after a failover, and gets
 whole CDB, including every PDB.
 
 ### 5.2 Turn on Flashback Database (prod)
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1856,6 +2038,8 @@ rebuild it from scratch with RMAN. Flashback logs go in the recovery area
 
 Check the online redo log size and number of groups first:
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -1866,6 +2050,8 @@ EOF
 
 Add **one more standby group than online groups**, all **the same size**
 (4 × 1 GB):
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -1896,6 +2082,8 @@ come from getting this wrong.
 
 ### 5.4 Set the Data Guard parameters (prod)
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -1922,6 +2110,8 @@ common reason `ADD DATABASE` / `ENABLE CONFIGURATION` fails (for example
 `ORA-16698`). The broker itself is started in section 7.
 
 Force a log switch to check that archiving to the recovery area works:
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -2017,6 +2207,8 @@ the first switchover.
 
 This file is **identical on both servers**:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ cat > $ORACLE_HOME/network/admin/tnsnames.ora <<'EOF2'
 PRODDB =
@@ -2058,6 +2250,8 @@ server connections for administrative work on an instance that isn't open.
 
 Copy it from prod to prod2 so the two files can't drift apart:
 
+On **prod**:
+
 ```bash
 oracle$ scp $ORACLE_HOME/network/admin/tnsnames.ora prod2.dg.lab:$ORACLE_HOME/network/admin/   # on prod
 ```
@@ -2073,6 +2267,8 @@ oracle$ lsnrctl status
 
 Then, on **prod only**, make the running database register with the
 listener immediately:
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -2097,6 +2293,8 @@ missing, `LOCAL_LISTENER` doesn't point at this listener (check it with
 
 Test name resolution and reachability **from both servers**:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ tnsping PRODDB          # OK (n msec)
 oracle$ tnsping PRODDB_STBY     # OK (n msec)
@@ -2106,10 +2304,17 @@ On **prod2**, test a real remote `SYSDBA` connection to the primary. This
 checks the listener, the firewall and password-file authentication all
 at once:
 
+On **prod2**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo
+```
+
+On **prod2**:
+
+```bash
 oracle$ sqlplus -s /nolog <<EOF
-connect sys/"${SYSPW}"@PRODDB as sysdba
+connect sys/"${SYSPW:?is not set, run the password box first}"@PRODDB as sysdba
 set lines 200 pages 100
 select db_unique_name, database_role from v\$database;
 -- proddb  PRIMARY
@@ -2128,6 +2333,8 @@ connection that only works locally on prod proves nothing about them.
 | `ORA-01017` | Wrong `SYS` password, or `REMOTE_LOGIN_PASSWORDFILE` isn't `EXCLUSIVE`. |
 
 ### 5.8 Verify the primary is ready for Data Guard (prod)
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -2150,6 +2357,8 @@ show parameter fal_server
 -- empty (the broker sets it in section 7)
 EOF
 ```
+
+On **prod**:
 
 ```bash
 oracle$ ls -l $ORACLE_HOME/dbs/orapwproddb          # the password file section 6 copies to prod2
@@ -2212,18 +2421,27 @@ must be `orapw<ORACLE_SID>`, so on prod2 it's `orapwproddb_stby`.
 
 ### 6.2 Create the directories (prod2)
 
+On **prod2**:
+
 ```bash
 oracle$ mkdir -p /u01/app/oracle/admin/proddb_stby/adump
 oracle$ mkdir -p /u02/oradata/PRODDB_STBY/controlfile
 oracle$ mkdir -p /u03/fra/PRODDB_STBY/controlfile
 ```
 
-**Why:** OMF creates the datafile directories itself, but the audit
-directory and the control file paths you set explicitly in 6.6 must
-already exist. If they don't, the duplicate fails partway through with
-`ORA-09925` (audit) or `ORA-00205`/`ORA-27040` (control file).
+**Why:** OMF creates the datafile directories itself, but the control
+file paths you set explicitly in 6.6 must already exist, or the duplicate
+fails partway through with `ORA-00205`/`ORA-27040`. The `adump` directory
+is where the instance writes its few audit files (for example of `SYS`
+logins). `$ORACLE_BASE/admin/<db_unique_name>/adump` is the default
+location, so creating it is enough: `AUDIT_FILE_DEST` isn't set, because
+it's deprecated in 26ai (with unified auditing) and setting it gives
+`ORA-32004` at every startup. Without the directory, the instance falls
+back to `$ORACLE_HOME/rdbms/audit`.
 
 ### 6.3 Create a minimal parameter file (prod2)
+
+On **prod2**:
 
 ```bash
 oracle$ echo $ORACLE_SID                            # proddb_stby
@@ -2239,12 +2457,16 @@ the instance with it.
 
 ### 6.4 Start the standby instance in NOMOUNT (prod2)
 
+On **prod2**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 startup nomount
 -- no spfile yet, so it reads $ORACLE_HOME/dbs/initproddb_stby.ora
 EOF
 ```
+
+On **prod2**:
 
 ```bash
 oracle$ lsnrctl status | grep -A1 proddb_stby
@@ -2257,16 +2479,23 @@ instead of refusing the connection.
 
 ### 6.5 Test both connections (prod2)
 
+On **prod2**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo
+```
+
+On **prod2**:
+
+```bash
 oracle$ sqlplus -s /nolog <<EOF
-connect sys/"${SYSPW}"@PRODDB as sysdba
+connect sys/"${SYSPW:?is not set, run the password box first}"@PRODDB as sysdba
 set lines 200 pages 100
 select db_unique_name, open_mode from v\$database;
 -- proddb  READ WRITE
 EOF
 oracle$ sqlplus -s /nolog <<EOF
-connect sys/"${SYSPW}"@PRODDB_STBY as sysdba
+connect sys/"${SYSPW:?is not set, run the password box first}"@PRODDB_STBY as sysdba
 set lines 200 pages 100
 select instance_name, status from v\$instance;
 -- proddb_stby  STARTED
@@ -2286,14 +2515,21 @@ fails:
 
 Run it inside `tmux`, as for DBCA, and keep a log:
 
+On **prod2**:
+
 ```bash
 oracle$ tmux new -s dup
 ```
 
-Then, inside `tmux`:
+On **prod2**, inside `tmux`:
 
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo
+```
+
+On **prod2**, inside `tmux`:
+
+```bash
 oracle$ rman <<EOF | tee /home/oracle/dup_proddb_stby.log
 connect target sys/${SYSPW}@PRODDB
 connect auxiliary sys/${SYSPW}@PRODDB_STBY
@@ -2312,7 +2548,6 @@ run {
       set db_unique_name='proddb_stby'
       set control_files='/u02/oradata/PRODDB_STBY/controlfile/control01.ctl',
                         '/u03/fra/PRODDB_STBY/controlfile/control02.ctl'
-      set audit_file_dest='/u01/app/oracle/admin/proddb_stby/adump'
       set db_create_file_dest='/u02/oradata'
       set db_recovery_file_dest='/u03/fra'
       set db_recovery_file_dest_size='90G'
@@ -2351,6 +2586,8 @@ If the duplicate fails, find the **first** `RMAN-`/`ORA-` error in
 `/home/oracle/dup_proddb_stby.log` (later errors are knock-on effects),
 then check prod2's alert log at the same time:
 
+On **prod2**:
+
 ```bash
 oracle$ grep -nE 'RMAN-|ORA-' /home/oracle/dup_proddb_stby.log | head -5
 oracle$ tail -50 $ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log
@@ -2376,24 +2613,31 @@ again from 6.4.
 RMAN leaves the standby **mounted** with its new spfile. Redo apply isn't
 running yet, and the broker starts it in section 7.
 
+On **prod2**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
 select db_unique_name, database_role, open_mode, protection_mode from v$database;
 -- proddb_stby  PHYSICAL STANDBY  MOUNTED  MAXIMUM PERFORMANCE
-
-alter database flashback on;
-select flashback_on from v$database;
--- YES
 EOF
 ```
 
-**Why Flashback on the standby too:** after a switchover or failover, this
-database *is* the primary. If it then fails, you'll want to reinstate it
-the same way (section 5.2). Turning Flashback on now, while redo apply is
-stopped, avoids having to stop apply later.
+Don't turn on Flashback on the standby yet. It's done in section 7.4,
+once Redo Apply is running.
+
+**Why not now:** the duplicate copies the primary's datafiles while the
+primary keeps changing them, so the new standby's datafiles are still
+*inconsistent*: they need redo applied before they match one point in
+time. Until then, `alter database flashback on` fails with `ORA-38706` /
+`ORA-38788: More standby database recovery is needed`. Redo can't be
+applied yet either: the primary doesn't send redo, and the standby can't
+fetch it, until the broker configures transport and `FAL_SERVER` in
+section 7.
 
 Check the standby redo logs that RMAN created from the primary's:
+
+On **prod2**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -2407,6 +2651,8 @@ If there are none, add them the same way as on the primary (4 × 1 GB,
 section 5.3). Redo apply must be stopped, which it is at this point.
 
 Tidy up the startup files and register the database in `/etc/oratab`:
+
+On **prod2**:
 
 ```bash
 oracle$ ls -l $ORACLE_HOME/dbs/spfileproddb_stby.ora          # the standby's own spfile from RMAN
@@ -2449,9 +2695,11 @@ select count(*) from v$datafile;
 select name from v$datafile where rownum <= 3;
 -- /u02/oradata/PRODDB_STBY/...
 select force_logging, flashback_on from v$database;
--- YES  YES
+-- YES  NO   (Flashback is turned on in section 7.4)
 EOF
 ```
+
+On **prod2**:
 
 ```bash
 oracle$ lsnrctl status | grep -A1 '"proddb_stby'    # proddb_stby now also shows READY (mounted instance)
@@ -2494,16 +2742,25 @@ shutdown immediate
 EOF
 ```
 
+On the **KVM host**:
+
 ```bash
 host$ virsh shutdown prod2; virsh shutdown prod
-host$ virsh list --all                          # wait until both show "shut off"
+host$ for vm in prod2 prod; do until [ "$(virsh domstate $vm)" = "shut off" ]; do sleep 5; done; done   # returns when both are shut off
 host$ virsh snapshot-create-as prod  standby-built "primary ready, standby built, before broker"
 host$ virsh snapshot-create-as prod2 standby-built "primary ready, standby built, before broker"
 host$ virsh start prod; virsh start prod2
 ```
 
 Start the databases again: the **primary first**, then the standby, which
-only goes to `MOUNT`:
+only goes to `MOUNT`.
+
+On **prod** and **prod2**, start the listener first (it doesn't start at
+boot in this lab):
+
+```bash
+oracle$ lsnrctl start
+```
 
 On **prod**:
 
@@ -2519,10 +2776,6 @@ On **prod2**:
 oracle$ sqlplus -s / as sysdba <<'EOF'
 startup mount
 EOF
-```
-
-```bash
-oracle$ lsnrctl start                                # on both, if the listener didn't start at boot
 ```
 
 **Why the order:** when the broker is running (section 7), a standby
@@ -2558,7 +2811,7 @@ When the configuration is enabled in this section, the broker:
 | 7.1 Start the broker processes | prod **and** prod2 |
 | 7.2 Create the configuration | prod (`DGMGRL`) |
 | 7.3 Add the standby | prod (`DGMGRL`) |
-| 7.4 Enable the configuration | prod (`DGMGRL`) |
+| 7.4 Enable the configuration, then Flashback on the standby | prod (`DGMGRL`), prod2 |
 | 7.5 Check the network setup the broker will use | either (`DGMGRL`) |
 | 7.6 Choose the protection mode | either (`DGMGRL`) |
 | 7.7 Verify | prod **and** prod2 |
@@ -2611,6 +2864,8 @@ can't be added, and `ADD DATABASE` fails with `ORA-16525` / `ORA-16596`.
 Every `DGMGRL` box connects **with a password**, not with `dgmgrl /`.
 Put the `SYS` password in a shell variable first:
 
+On **prod**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
@@ -2620,9 +2875,11 @@ oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL b
 authentication (`/`), those connections have no credentials to use, and
 the command fails halfway through with `ORA-01017`.
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 create configuration dg_lab as
   primary database is proddb
   connect identifier is PRODDB;
@@ -2636,9 +2893,11 @@ It must resolve the same way on both servers.
 
 ### 7.3 Add the standby (prod)
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 add database proddb_stby as connect identifier is PRODDB_STBY;
 show configuration;
 EOF
@@ -2671,18 +2930,22 @@ If `ADD DATABASE` fails:
 
 ### 7.4 Enable the configuration (prod)
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 enable configuration;
 EOF
 ```
 
 Wait 30–60 seconds, then:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 EOF
 ```
@@ -2706,11 +2969,52 @@ databases, set `LOG_ARCHIVE_DEST_2` on prod with `SERVICE="PRODDB_STBY"`
 and `ASYNC`, set `FAL_SERVER` on prod2, and started Redo Apply on prod2
 (the `MRP0` managed recovery process). You can see these in 7.7.
 
-### 7.5 Check the network setup the broker will use (either server)
+**Now turn on Flashback on the standby.** Once `show configuration`
+says `SUCCESS`, redo has been applied and the standby's datafiles are
+consistent. On **prod2**:
+
+On **prod2**:
 
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ sqlplus -s / as sysdba <<'EOF'
+alter database flashback on;
+select flashback_on from v$database;
+-- YES
+EOF
+```
+
+If it fails with `ORA-01153` (an incompatible media recovery is active),
+stop Redo Apply, turn Flashback on, and start apply again:
+
+On **prod2**:
+
+```bash
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+edit database proddb_stby set state = 'APPLY-OFF';
+EOF
+oracle$ sqlplus -s / as sysdba <<'EOF'
+alter database flashback on;
+select flashback_on from v$database;
+-- YES
+EOF
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+edit database proddb_stby set state = 'APPLY-ON';
+EOF
+```
+
+**Why Flashback on the standby too:** after a switchover or failover, this
+database *is* the primary. If it then fails, you'll want to reinstate it
+the same way (section 5.2).
+
+### 7.5 Check the network setup the broker will use (either server)
+
+On **prod**:
+
+```bash
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show database proddb      StaticConnectIdentifier;
 show database proddb_stby StaticConnectIdentifier;
 EOF
@@ -2723,9 +3027,11 @@ during a switchover.
 
 Then let the broker test every connection it will need:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 validate network configuration for all;
 validate static connect identifier for all;
 EOF
@@ -2756,9 +3062,11 @@ network between the two databases isn't guaranteed to be fast.
 *(Optional)* To try **Maximum Availability**, which is the usual choice
 for zero data loss with a standby nearby:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 edit database proddb_stby set property LogXptMode = 'SYNC';
 edit database proddb      set property LogXptMode = 'SYNC';
 edit configuration set protection mode as MaxAvailability;
@@ -2780,9 +3088,11 @@ primary.
 
 To go back to the default:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 edit configuration set protection mode as MaxPerformance;
 edit database proddb_stby set property LogXptMode = 'ASYNC';
 edit database proddb      set property LogXptMode = 'ASYNC';
@@ -2793,9 +3103,11 @@ EOF
 
 In **DGMGRL**:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration verbose;
 show database proddb;
 show database proddb_stby;
@@ -2885,13 +3197,17 @@ their expected results are listed under each box.
 
 ### 8.1 Validate both databases (DGMGRL)
 
+On **prod**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 validate database proddb;
 validate database proddb_stby;
@@ -2921,7 +3237,7 @@ A note that online redo logs on the standby are **"not cleared"** is
 informational. They're cleared automatically during a switchover.
 
 `validate database ... spfile` lists parameters whose values differ.
-Expect `db_unique_name`, `control_files`, `audit_file_dest`,
+Expect `db_unique_name`, `control_files`,
 `dispatchers` and `log_archive_dest_1` (the ones set in section 6.6),
 plus the broker-managed `fal_server`. Anything **else** that differs is
 drift. Decide whether it should, and fix it on the database where it's
@@ -2983,17 +3299,16 @@ The standby is `MOUNTED` (no Active Data Guard), so you can't query the
 table there. Instead, compare **SCNs**: the standby's `CURRENT_SCN` is
 how far redo apply has got.
 
-On **prod**:
+On **prod**, note the SCN **first**, then commit a change:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
+select current_scn from v$database;
+-- e.g. 3456789, note it
 alter session set container = pdb1;
 insert into dgtest.heartbeat (note) values ('scn test');
 commit;
-alter session set container = cdb$root;
-select current_scn from v$database;
--- e.g. 3456789, note it
 EOF
 ```
 
@@ -3003,25 +3318,40 @@ On **prod2**, a few seconds later:
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
 select current_scn from v$database;
--- must be >= the number noted on prod
+-- must be greater than the number noted on prod
 EOF
 ```
 
-**Why this proves it:** the commit happened at an SCN below the value
-noted on prod. Once the standby's applied SCN is past that value, the
+**Why this proves it:** the commit happens *after* the SCN you noted, so
+its SCN is higher. On a mounted standby, `CURRENT_SCN` is the last SCN
+that redo apply has reached. Once it's past the number you noted, the
 commit's redo has been received **and applied**. This works on a mounted
 standby without the Active Data Guard option.
+
+**Why note the SCN before the commit, not after:** the primary's SCN keeps
+rising even when nothing is written, for example each time it's queried,
+but the standby only moves forward as redo arrives. An SCN read on prod
+*after* the commit can be higher than any redo sent so far, so the standby
+may stay below it even though the commit has been applied. If that
+happens, `alter system archive log current;` on prod sends more redo and
+moves the standby past it.
 
 ### 8.4 Snapshot standby test: see the row on prod2 (optional)
 
 A **snapshot standby** opens the standby read-write temporarily. Redo
 keeps arriving but isn't applied, and when you convert back, Flashback
 throws away every change made on it and apply catches up. It's included
-in Enterprise Edition and needs Flashback (on since section 6.7).
+in Enterprise Edition and needs Flashback (on since section 7.4).
+
+In `DGMGRL`, on **either server** (prod is simplest, if `SYSPW` is
+already set there). It connects to the broker through `PRODDB`, so it
+works the same from prod or prod2:
+
+On **prod**:
 
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 convert database proddb_stby to snapshot standby;
 show configuration;
 EOF
@@ -3046,11 +3376,14 @@ select id, ts, note from dgtest.heartbeat order by id;
 EOF
 ```
 
-Convert it back, then **check that apply has resumed**:
+Convert it back, then **check that apply has resumed** (`DGMGRL`, either
+server):
+
+On **prod**:
 
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 convert database proddb_stby to physical standby;
 show configuration;
 show database proddb_stby;
@@ -3074,6 +3407,8 @@ would first have to apply all of it.
 
 Generate a burst of redo on **prod** (about 2–4 GB, a 2 GB table in `pdb1`):
 
+On **prod**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -3091,9 +3426,11 @@ While that runs, watch the standby from a second `oracle` shell (set
 `SYSPW` there first with the `read` command from 7.2). Run this box
 several times:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show database proddb_stby;
 EOF
 ```
@@ -3106,6 +3443,8 @@ You should see **transport lag** stay near 0 and **apply lag** rise for a
 few seconds, then return to 0 within a minute of the load stopping.
 
 Clean up on **prod**:
+
+On **prod**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -3124,9 +3463,11 @@ that grows points at the standby's disk or CPU.
 Turn redo transport off, generate redo the standby will miss, then turn
 it back on:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 edit database proddb set state = 'TRANSPORT-OFF';
 EOF
 ```
@@ -3141,9 +3482,11 @@ alter system archive log current;
 EOF
 ```
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show database proddb_stby;
 edit database proddb set state = 'TRANSPORT-ON';
 EOF
@@ -3155,9 +3498,11 @@ What to look for:
 
 Within a minute or two:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 show database proddb_stby;
 EOF
@@ -3218,6 +3563,8 @@ a lagging standby never loses redo it still needs.
 
 Check how full the recovery area is, on **both servers**:
 
+On **prod** and **prod2**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -3233,15 +3580,34 @@ EOF
 Used space minus reclaimable space should stay well under the 90 GB
 limit. Flashback logs (24 hours) and archived logs are the main users.
 
+**The two lists differ, and that's expected:**
+
+| File type | prod | prod2 | Why |
+| --- | --- | --- | --- |
+| `REDO LOG`, `ARCHIVED LOG`, `FLASHBACK LOG` | yes | yes | Both databases have redo logs, archive their logs and keep Flashback logs in the recovery area. |
+| `CONTROL FILE` | yes | usually not | DBCA (with OMF) created prod's second control file in the recovery area, so it's counted there. On prod2, section 6.6 gave the second control file an explicit name (`control02.ctl`), so the recovery area doesn't count it, even though it sits under `/u03/fra`. |
+| `BACKUP PIECE` | yes (tiny) | no | Control file autobackups that RMAN wrote on prod when its structure changed (for example adding the standby redo logs). The duplicate copied the files over the network and wrote no backup pieces on prod2, and no RMAN backup has run there yet. |
+
+Check prod2's control files are both in place with:
+`select name from v$controlfile;` (two rows, one under `/u02/oradata`, one
+under `/u03/fra`).
+
 > This is cleanup, not backup. Data Guard isn't a backup (see Advantages and disadvantages).
 > Schedule RMAN backups in addition, normally on the standby to keep the
 > load off the primary.
 
 ### 8.8 Check both alert logs (prod and prod2)
 
+On **prod**:
+
 ```bash
-oracle$ adrci exec="set home diag/rdbms/proddb/proddb; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20                 # on prod
-oracle$ adrci exec="set home diag/rdbms/proddb_stby/proddb_stby; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20       # on prod2
+oracle$ adrci exec="set home diag/rdbms/proddb/proddb; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20
+```
+
+On **prod2**:
+
+```bash
+oracle$ adrci exec="set home diag/rdbms/proddb_stby/proddb_stby; show alert -p \"message_text like '%ORA-%'\" -term" | tail -20
 ```
 
 Errors from the gap test (8.6) and the snapshot standby conversion (8.4)
@@ -3257,7 +3623,7 @@ the oldest one comes first. See the Common Issues guide.
 | Transport | prod | `v$archive_dest_status` (dest 2) | `VALID`, no error, `NO GAP` |
 | Real-time apply | prod2 | `v$standby_log` | One `ACTIVE` log at the primary's current sequence |
 | Apply | prod2 | `v$dataguard_stats` | Transport and apply lag about 0 |
-| Data reached standby | prod2 | `current_scn` (8.3) | Past the primary's SCN after the commit |
+| Data reached standby | prod2 | `current_scn` (8.3) | Past the primary's SCN noted before the commit |
 | Gap healing | `DGMGRL` | 8.6 | `SUCCESS` after `TRANSPORT-ON` |
 | Recovery area | both | `v$recovery_file_dest` | Well under the limit; deletion policy set |
 | Flashback | both | `v$database.flashback_on` | `YES` |
@@ -3281,16 +3647,25 @@ shutdown immediate
 EOF
 ```
 
+On the **KVM host**:
+
 ```bash
 host$ virsh shutdown prod2; virsh shutdown prod
-host$ virsh list --all                      # wait until both show "shut off"
+host$ for vm in prod2 prod; do until [ "$(virsh domstate $vm)" = "shut off" ]; do sleep 5; done; done   # returns when both are shut off
 host$ virsh snapshot-create-as prod  dg-working "Data Guard configured and verified"
 host$ virsh snapshot-create-as prod2 dg-working "Data Guard configured and verified"
 host$ virsh start prod; virsh start prod2
 ```
 
 Start the primary, then the standby (the broker restarts transport and
-apply on its own):
+apply on its own).
+
+On **prod** and **prod2**, start the listener first (it doesn't start at
+boot in this lab):
+
+```bash
+oracle$ lsnrctl start
+```
 
 On **prod**:
 
@@ -3308,9 +3683,17 @@ startup mount
 EOF
 ```
 
+On **prod**, set `SYSPW` again (the restart started a new shell):
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ read -rsp 'SYS password: ' SYSPW; echo
+```
+
+On **prod**:
+
+```bash
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 EOF
 ```
@@ -3358,13 +3741,17 @@ databases.
 
 ### 9.1 Before every switchover (DGMGRL)
 
+On **prod**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 validate database proddb_stby;
 show database proddb_stby;
@@ -3384,9 +3771,11 @@ in their normal roles, rather than with the old primary already down.
 
 ### 9.2 Switchover: prod2 becomes the primary
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 switchover to proddb_stby;
 EOF
 ```
@@ -3403,11 +3792,11 @@ It takes one to a few minutes and ends with
 `New primary database "proddb_stby" is opening...` and
 `Switchover succeeded, new primary is "proddb_stby"`.
 
-Verify:
+Verify on **prod**:
 
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 EOF
 ```
@@ -3429,6 +3818,8 @@ EOF
 ```
 
 If `pdb1` is `MOUNTED`, open it and save the state **once** on prod2:
+
+On **prod2**:
 
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
@@ -3469,6 +3860,8 @@ Do this on the **current primary** (prod2 after 9.2). Because the service
 definition and the trigger are stored in the database, they reach the
 standby through redo automatically.
 
+On **prod2**:
+
 ```bash
 oracle$ sqlplus -s / as sysdba <<'EOF'
 set lines 200 pages 100
@@ -3490,9 +3883,14 @@ end;
 EOF
 ```
 
-Add this alias to `tnsnames.ora` on **both servers** (and on any client):
+Add this alias to `tnsnames.ora` on **both servers** (and on any client).
 
-```text
+On **prod** and **prod2**:
+
+```bash
+oracle$ grep -q '^PDB1_RW' $ORACLE_HOME/network/admin/tnsnames.ora || \
+        cat >> $ORACLE_HOME/network/admin/tnsnames.ora <<'EOF'
+
 PDB1_RW =
   (DESCRIPTION =
     (CONNECT_TIMEOUT = 5)(RETRY_COUNT = 3)(TRANSPORT_CONNECT_TIMEOUT = 3)
@@ -3503,7 +3901,12 @@ PDB1_RW =
     )
     (CONNECT_DATA = (SERVER = DEDICATED)(SERVICE_NAME = pdb1_rw))
   )
+EOF
+oracle$ tnsping PDB1_RW                         # OK (n msec)
 ```
+
+The `grep -q ... ||` adds the alias only if it isn't there yet, so running
+the box twice doesn't create a duplicate entry.
 
 **Why it works:** the client tries prod first, then prod2. Only the
 listener on the primary's server has `pdb1_rw` registered, so the
@@ -3513,10 +3916,17 @@ trigger fires when `pdb1` opens, and that only happens on the primary
 
 Test it:
 
+On **prod2**:
+
 ```bash
 oracle$ read -rsp 'dgtest password: ' DGPW; echo
+```
+
+On **prod2**:
+
+```bash
 oracle$ sqlplus -s /nolog <<EOF
-connect dgtest/"${DGPW}"@PDB1_RW
+connect dgtest/"${DGPW:?is not set, run the password box first}"@PDB1_RW
 set lines 200 pages 100
 select sys_context('userenv','db_unique_name') from dual;
 -- proddb_stby (the current primary)
@@ -3527,13 +3937,17 @@ After the switchback in 9.4, the same test returns `proddb`.
 
 ### 9.4 Switchback: prod becomes the primary again
 
+On **prod2**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 validate database proddb;
 switchover to proddb;
 show configuration;
@@ -3557,9 +3971,26 @@ select name, open_mode from v$pdbs;
 EOF
 ```
 
+On **prod**:
+
 ```bash
 oracle$ lsnrctl status | grep pdb1_rw            # pdb1_rw is registered on prod
-oracle$ sqlplus dgtest@PDB1_RW                   # db_unique_name = proddb
+```
+
+On **prod**:
+
+```bash
+oracle$ read -rsp 'dgtest password: ' DGPW; echo
+```
+
+On **prod**:
+
+```bash
+oracle$ sqlplus -s /nolog <<EOF
+connect dgtest/"${DGPW:?is not set, run the password box first}"@PDB1_RW
+select sys_context('userenv','db_unique_name') from dual;
+-- proddb
+EOF
 ```
 
 **Why practise the switchback:** a switchover you can't reverse isn't
@@ -3577,13 +4008,17 @@ host$ virsh destroy prod                    # immediate power-off; no clean shut
 
 Connect to the **standby** (the primary is gone) and look:
 
+On **prod2**:
+
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 show configuration;
 show database proddb_stby;
 EOF
@@ -3591,14 +4026,16 @@ EOF
 
 What to look for:
 
-- `show configuration`: ORA-12543/ORA-12541 for proddb, ERROR status: expected, prod is down
-- `show database proddb_stby`: note the transport and apply lag
+- `show configuration`: `ERROR` status, with `ORA-16662: Network timeout when contacting a member` (or `ORA-12543` / `ORA-12541`) for proddb. Expected: prod is down. **It can take a few minutes to return**, while the broker waits for prod to time out.
+- `show database proddb_stby`: note the transport and apply lag. `WARNING` with `ORA-16857` (disconnected from its redo source) is expected
 
 Fail over:
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 failover to proddb_stby;
 EOF
 ```
@@ -3607,9 +4044,11 @@ The broker applies all the redo the standby has received, ends redo
 apply, and opens `proddb_stby` as the new primary. It ends with
 `Failover succeeded, new primary is "proddb_stby"`.
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 show configuration;
 EOF
 ```
@@ -3650,30 +4089,35 @@ to open), but don't test that by hand.
 
 Start the prod VM and the old primary **only to `MOUNT`**:
 
+On the **KVM host**:
+
 ```bash
 host$ virsh start prod
 ```
 
+On **prod**:
+
 ```bash
+oracle$ lsnrctl start
 oracle$ sqlplus -s / as sysdba <<'EOF'
 startup mount
 -- on prod, do NOT open it
 EOF
 ```
 
-```bash
-oracle$ lsnrctl start                            # on prod, if not already running
-```
-
 Reinstate it from `DGMGRL` connected to the **new primary**:
+
+On **prod2**:
 
 ```bash
 oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
 ```
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 reinstate database proddb;
 show configuration;
 EOF
@@ -3686,7 +4130,7 @@ What to look for:
 The broker uses **Flashback Database** to rewind `proddb` to just before
 the failover SCN, converts it to a physical standby, and starts redo apply
 from the new primary. That's why Flashback was turned on in sections 5.2
-and 6.7. Without it, the only way back is to rebuild prod as a new
+and 7.4. Without it, the only way back is to rebuild prod as a new
 standby with RMAN (section 6, in reverse).
 
 If `REINSTATE` fails with `ORA-16653` / `ORA-38754` (flashback not
@@ -3696,9 +4140,11 @@ the two servers in section 6.
 
 Return to the original roles:
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 validate database proddb;
 switchover to proddb;
 show configuration;
@@ -3718,24 +4164,204 @@ primary can't be reached for longer than a threshold, and the standby
 agrees, the observer starts the failover. When the old primary comes
 back, it's reinstated automatically.
 
-**Where to run the observer:** ideally on a *third* machine, so that it
-can tell "the primary is down" apart from "my own network is down". In
-this lab, the choices are:
+**Where to run the observer:** on a *third* machine, so that it can tell
+"the primary is down" apart from "my own network is down". This lab
+builds a small third VM for it, **obs**:
 
-| Location | Notes |
+| Item | Value |
 | --- | --- |
-| A small third VM on the `dglab` network with the Oracle Database client (Administrator install, which includes `dgmgrl`) | Closest to a real deployment. |
-| The KVM host, with the Oracle client installed | Fine for a lab. |
-| prod2 (the standby server) | Works for a demo, but if prod2 itself is cut off from prod, the observer and standby could agree on a failover the primary never sees. The primary shuts itself down in that case (`FastStartFailoverPmyShutdown`, default `TRUE`), but it's not a design to copy. |
+| Hostname | `obs.dg.lab` — 192.168.200.13, on the `dglab` network |
+| Size | 2 vCPU, 4 GB RAM, 4 GB swap, one 40 GB disk |
+| Software | The same 26ai database home as prod and prod2, **software only** (no database), for `dgmgrl` |
 
-The commands are the same in every case. The observer just needs
-`tnsnames.ora` entries for `PRODDB` and `PRODDB_STBY`.
+**Why not prod2 or the host:** an observer on prod2 is cut off together
+with the standby, so the two could agree on a failover the primary never
+sees. (The primary shuts itself down in that case,
+`FastStartFailoverPmyShutdown` defaults to `TRUE`, but it's not a design
+to copy.) The KVM host would work, but it's Ubuntu, where Oracle doesn't
+support the database software.
+
+**Why the database home and not the client:** `dgmgrl` comes with the
+database software and the full (Administrator) client. The 26ai
+*Database Client Installation Guide for Linux* says that only the
+Instant Client is available for this release so far, so the guide
+installs the same database home as section 3, without creating a
+database.
+
+#### Build the observer VM
+
+Add `obs` to the lab network's DNS, without restarting the network:
+
+On the **KVM host**:
+
+```bash
+host$ virsh net-update dglab add dns-host \
+  "<host ip='192.168.200.13'><hostname>obs.dg.lab</hostname><hostname>obs</hostname></host>" \
+  --live --config
+host$ virsh net-dumpxml dglab | grep -A1 192.168.200.13    # obs.dg.lab is listed
+```
+
+The network's DNS serves only the VMs. The host itself finds lab names
+through its own `/etc/hosts` (section 2.1), so add obs there too:
+
+On the **KVM host**:
+
+```bash
+host$ echo '192.168.200.13 obs.dg.lab obs' | sudo tee -a /etc/hosts
+host$ getent hosts obs.dg.lab                 # 192.168.200.13  obs.dg.lab obs
+```
+
+Make its kickstart file from `ks-prod.cfg` (section 2.3): a new hostname
+and address, one disk instead of four, and 4 GB of swap:
+
+On the **KVM host**:
+
+```bash
+host$ sed -e 's/prod\.dg\.lab/obs.dg.lab/g' \
+          -e 's/192\.168\.200\.11/192.168.200.13/' \
+          -e 's/vda,vdb,vdc,vdd/vda/g' \
+          -e 's/--size=16384/--size=4096/' \
+          -e '/^# Disks:/d' \
+          -e '/^part \/u0/d' ks-prod.cfg > ks-obs.cfg
+host$ grep -E 'network|ignoredisk|clearpart|swap|^part' ks-obs.cfg   # .13, vda only, 4096, only pv.01
+```
+
+Check that you can still read the ISO. Libvirt may have taken it over
+while prod and prod2 were installed:
+
+On the **KVM host**:
+
+```bash
+host$ head -c1 /VM/OL9.iso >/dev/null && echo readable   # readable
+```
+
+If it says "Permission denied", `virt-install` fails with "Could not
+find an installable distribution". Recreate the volume with mode 0644
+(the volume box in section 2.2, after `virsh vol-delete OL9.iso --pool VM`),
+then check again.
+
+Install it the same way as prod (section 2.4), with smaller sizes:
+
+On the **KVM host**:
+
+```bash
+host$ virt-install \
+  --name obs \
+  --memory 4096 --vcpus 2 --cpu host-passthrough \
+  --os-variant ol9.0 \
+  --disk path=/VM/obs-os.qcow2,size=40,format=qcow2,bus=virtio,cache=none,io=native \
+  --network network=dglab,mac=52:54:00:c8:00:13,model=virtio \
+  --location /VM/OL9.iso \
+  --initrd-inject ks-obs.cfg \
+  --extra-args "inst.ks=file:/ks-obs.cfg console=ttyS0,115200n8" \
+  --graphics none --console pty,target_type=serial
+```
+
+On the **KVM host**:
+
+```bash
+host$ [ "$(virsh domstate obs)" = "shut off" ] && virsh start obs   # see "Why the start loop" in 2.4
+host$ ping -c2 obs.dg.lab && ssh root@obs.dg.lab hostname    # obs.dg.lab
+```
+
+#### Prepare obs and install the software
+
+These are the steps from sections 2.5 and 3, cut down for a server that
+never runs a database.
+
+On **obs**:
+
+```bash
+root# dnf -y update
+root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# cat >> /etc/hosts <<'EOF2'
+192.168.200.11  prod.dg.lab   prod
+192.168.200.12  prod2.dg.lab  prod2
+192.168.200.13  obs.dg.lab    obs
+EOF2
+root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u01/stage
+root# chown -R oracle:oinstall /u01
+root# chmod -R 775 /u01
+root# passwd oracle                            # set the oracle OS password
+root# reboot
+```
+
+On **obs**:
+
+```bash
+oracle$ cat >> ~/.bash_profile <<'EOF2'
+export ORACLE_BASE=/u01/app/oracle
+export ORACLE_HOME=$ORACLE_BASE/product/26ai/dbhome_1
+export PATH=$ORACLE_HOME/bin:$ORACLE_HOME/OPatch:$PATH
+umask 022
+EOF2
+oracle$ source ~/.bash_profile
+```
+
+Copy the database and OPatch zips from the host (section 3.1):
+
+On the **KVM host**:
+
+```bash
+host$ scp <DB_ZIP> <OPATCH_ZIP> oracle@obs.dg.lab:/u01/stage/
+```
+
+Unzip, reuse prod's response file, and install:
+
+On **obs**:
+
+```bash
+oracle$ mkdir -p $ORACLE_HOME && cd $ORACLE_HOME && unzip -q /u01/stage/<DB_ZIP>
+oracle$ mv $ORACLE_HOME/OPatch $ORACLE_HOME/OPatch.orig
+oracle$ unzip -q /u01/stage/<OPATCH_ZIP> -d $ORACLE_HOME
+oracle$ scp oracle@prod.dg.lab:db_swonly.rsp ~/            # the response file from section 3.4
+oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp
+```
+
+The prerequisite check may report **physical memory** or **swap size** on
+obs, because they're sized for running a database. obs never runs one,
+so on obs only, those two checks may be skipped. Fix anything else it
+reports (see the table in section 3.5) before installing:
+
+On **obs**:
+
+```bash
+oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp -ignorePrereqFailure
+```
+
+On **obs**:
+
+```bash
+root# /u01/app/oraInventory/orainstRoot.sh
+root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+```
+
+Give obs the same `tnsnames.ora` as the database servers, then check it
+can reach both:
+
+On **obs**:
+
+```bash
+oracle$ scp oracle@prod.dg.lab:/u01/app/oracle/product/26ai/dbhome_1/network/admin/tnsnames.ora $ORACLE_HOME/network/admin/
+oracle$ tnsping PRODDB                         # OK (n msec)
+oracle$ tnsping PRODDB_STBY                    # OK (n msec)
+oracle$ rm -rf /u01/stage                      # free the space
+```
+
+**Why only the `tnsnames.ora`:** the observer is just a `DGMGRL` client.
+It connects to both databases through their listeners, using the same
+`PRODDB` and `PRODDB_STBY` aliases. It needs no listener, database or
+password file of its own.
+
+#### Configure and start FSFO
 
 **Configure FSFO** (`DGMGRL` connected to the primary):
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 edit database proddb      set property FastStartFailoverTarget = 'proddb_stby';
 edit database proddb_stby set property FastStartFailoverTarget = 'proddb';
 edit configuration set property FastStartFailoverThreshold = 30;
@@ -3750,22 +4376,26 @@ EOF
 | `FastStartFailoverThreshold = 30` | Seconds without contact with the primary before failing over. Too low and a short hiccup causes a failover. Too high and the outage lasts longer. |
 | `FastStartFailoverLagLimit = 30` | In Maximum Performance, the observer won't fail over if the standby is more than 30 seconds behind, which caps data loss. In Maximum Availability, this isn't used and there's no data loss. |
 
-**Start the observer** in a `tmux` session on the observer machine. It
-runs in the foreground:
+**Start the observer** in a `tmux` session on **obs**. It runs in the
+foreground:
+
+On **obs**:
 
 ```bash
 oracle$ tmux new -s observer
 ```
 
-Then, inside `tmux`:
+On **obs**, inside `tmux`:
 
 ```bash
-oracle$ read -rsp 'SYS password: ' SYSPW; echo    # once per shell: the DGMGRL boxes below use it
+oracle$ read -rsp 'SYS password: ' SYSPW; echo
 ```
 
+On **obs**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 start observer obs1 file is '/home/oracle/fsfo_obs1.dat' logfile is '/home/oracle/fsfo_obs1.log';
 EOF
 ```
@@ -3773,9 +4403,11 @@ EOF
 Detach with `Ctrl+B`, `D`. Then, from any other `oracle` shell with
 `SYSPW` set:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show fast_start failover;
 show configuration;
 EOF
@@ -3784,9 +4416,12 @@ EOF
 What to look for:
 
 - `show fast_start failover`: Fast-Start Failover: Enabled in Potential Data Loss Mode (MaxPerformance); Threshold 30 seconds, Lag Limit 30 seconds, Observer obs1, Target proddb_stby
-- `show configuration`: Fast-Start Failover: Enabled ... SUCCESS; The target's FSFO status should be SYNCHRONIZED (MaxAvailability); or TARGET UNDER LAG LIMIT (MaxPerformance)
+- `show fast_start failover`: `Observer: obs1` means the observer is connected. If it shows `(none)`, the observer isn't running (check its log on obs).
+- `show configuration`: `proddb_stby - (*) Physical standby database` (the `(*)` marks the Fast-Start Failover target); Fast-Start Failover: Enabled in Potential Data Loss Mode; Configuration Status SUCCESS
 
 **Test it:**
+
+On the **KVM host**:
 
 ```bash
 host$ virsh destroy prod                    # power off the primary
@@ -3794,56 +4429,86 @@ host$ virsh destroy prod                    # power off the primary
 
 Wait about 30–60 seconds, then:
 
+On **prod2**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB_STBY
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB_STBY
 show configuration;
 EOF
 ```
 
 What to look for:
 
-- `show configuration`: proddb_stby - Primary database; proddb needs reinstatement
+- `show configuration`: `proddb_stby - Primary database`, and `proddb - (*) Physical standby database (disabled)` with `ORA-16661: The standby database must be reinstated`. The failover worked.
+- `ORA-16824: Multiple warnings, including fast-start failover-related warnings` on proddb_stby, and Configuration Status `WARNING`, are expected now. The new primary's failover target (proddb) is down, so it can't fail over again until proddb is back. The warning clears after the reinstatement below.
 
 The observer's log (`/home/oracle/fsfo_obs1.log`) shows when it detected
 the failure and started the failover.
 
 Bring prod back:
 
+On the **KVM host**:
+
 ```bash
 host$ virsh start prod
 ```
 
+On **prod**:
+
 ```bash
+oracle$ lsnrctl start
 oracle$ sqlplus -s / as sysdba <<'EOF'
 startup mount
--- on prod
 EOF
 ```
 
 Within a minute or two, the observer reinstates `proddb` as a standby
 automatically (`FastStartFailoverAutoReinstate`, default `TRUE`):
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
-switchover to proddb;
 EOF
 ```
 
 What to look for:
 
-- `show configuration`: proddb - Physical standby, SUCCESS
-- `switchover to proddb`: back to the original roles
+- `show configuration`: `proddb - (*) Physical standby database` (no longer disabled) and Configuration Status `SUCCESS`. While the reinstatement runs, it shows `ORA-16661`. Straight after it, proddb_stby may show `Warning: ORA-16829: Fast-start failover configuration is lagging` while the reinstated proddb catches up on the redo it missed and its apply lag is above the 30-second `FastStartFailoverLagLimit`. Run the box again every minute until it shows `SUCCESS`, and don't switch over before then. If ORA-16829 lasts more than about 5 minutes, run `show database proddb;` and check that `Intended State` is `APPLY-ON` and that `Apply Lag` is falling.
+
+**Why wait:** a switchover needs a healthy standby. If you start it
+while proddb is still being reinstated or catching up on redo, it fails
+with ORA-16516 or ORA-16661.
+
+Then switch back to the original roles:
+
+On **prod**:
+
+```bash
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+switchover to proddb;
+show configuration;
+EOF
+```
+
+What to look for:
+
+- `switchover to proddb`: Switchover succeeded, new primary is "proddb"
+- `show configuration`: `proddb - Primary database`, `proddb_stby - (*) Physical standby database`, SUCCESS (allow a minute for the warnings to clear)
 
 **Turn FSFO off** when you're done with it, or before any maintenance
 where the primary will be unreachable on purpose. Otherwise the
 observer will fail over in the middle of your maintenance:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 disable fast_start failover;
 stop observer obs1;
 EOF
@@ -3853,9 +4518,11 @@ EOF
 
 After this section, the lab should be back in its original roles:
 
+On **prod**:
+
 ```bash
-oracle$ dgmgrl -silent /nolog <<EOF
-connect sys/${SYSPW}@PRODDB
+oracle$ dgmgrl -silent <<EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show configuration;
 EOF
 ```
@@ -3863,9 +4530,12 @@ EOF
 What to look for:
 
 - `show configuration`: proddb - Primary database; proddb_stby - Physical standby database; Fast-Start Failover: Disabled (unless you left it on); Configuration Status: SUCCESS
+- Within a minute or two of a switchover or reinstatement, proddb_stby may show `Error: ORA-16810: Multiple errors or warnings detected for the member` and the status `ERROR`. The status is up to a minute old (`status updated 50 seconds ago`) and was recorded while the standby was restarting. Run the box again. If it stays, `show database proddb_stby;` shows the real errors (its `Database Status` should be `SUCCESS`, with `Intended State: APPLY-ON` and lags of a few seconds).
 
 If anything is in a state you can't explain, you can always shut down both
 VMs and revert **both** to the `dg-working` snapshot from section 8.9:
+
+On the **KVM host**:
 
 ```bash
 host$ virsh destroy prod2; virsh destroy prod
@@ -3874,7 +4544,28 @@ host$ virsh snapshot-revert prod2 dg-working
 host$ virsh start prod; virsh start prod2
 ```
 
-then `startup` on prod and `startup mount` on prod2.
+On **prod** and **prod2**, start the listener first (it doesn't start at
+boot in this lab):
+
+```bash
+oracle$ lsnrctl start
+```
+
+On **prod**:
+
+```bash
+oracle$ sqlplus -s / as sysdba <<'EOF'
+startup
+EOF
+```
+
+On **prod2**:
+
+```bash
+oracle$ sqlplus -s / as sysdba <<'EOF'
+startup mount
+EOF
+```
 
 You now have a working Oracle Data Guard 26ai lab that you've built,
 verified, switched over, failed over and reinstated. When something
