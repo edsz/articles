@@ -26,10 +26,15 @@ blockquote{margin:1em 0;padding:.2em 1em;border-left:4px solid var(--line);color
 .toc ul{margin:.3em 0;padding-left:1.2em}
 .note{font-size:.85rem;color:var(--muted)}
 @media print{.copy,.toc{display:none}.code pre{white-space:pre-wrap}main{max-width:none}}
+
+.keybox{border:2px solid #0969da;border-left-width:8px;border-radius:8px;background:#f0f6ff;padding:4px 22px 10px;margin:2em 0}
+.keybox h3{color:#0550ae;margin-top:1em}
+.keybox table{background:#fff}
+@media print{.keybox{break-inside:avoid}}
 </style></head>
 <body><main>
 <h1 id="oracle-data-guard-26ai-common-issues">Oracle Data Guard 26ai — Common Issues</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-04</p>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-07</p>
 <nav class="toc"><strong>Contents</strong><ul><li><a href="#how-to-troubleshoot">How to troubleshoot</a></li><li><a href="#a-kvm-host-and-vms">A. KVM host and VMs</a></li><li><a href="#b-oracle-software-install">B. Oracle software install</a></li><li><a href="#c-creating-the-primary-dbca">C. Creating the primary (DBCA)</a></li><li><a href="#d-primary-prep-and-oracle-net">D. Primary prep and Oracle Net</a></li><li><a href="#e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</a></li><li><a href="#f-data-guard-broker">F. Data Guard broker</a></li><li><a href="#g-redo-transport-and-apply-day-to-day">G. Redo transport and apply (day to day)</a></li><li><a href="#h-switchover-failover-reinstate-fsfo">H. Switchover, failover, reinstate, FSFO</a></li><li><a href="#i-snapshots-and-vm-operations">I. Snapshots and VM operations</a></li><li><a href="#error-code-index">Error code index</a></li></ul></nav>
 <p>Symptom → cause → fix tables for the two-server lab built in the
 <a href="Oracle-DataGuard-26ai-HowTo.html">How-To guide</a>. Problems are grouped by the
@@ -240,6 +245,12 @@ hour.)</p>
 <td><code>host$ virsh domstate &lt;vm&gt;</code> shows <code>running</code>, and <code>ssh root@&lt;vm&gt;.dg.lab hostname</code> works (KVM host).</td>
 </tr>
 <tr>
+<td>After <code>virt-install</code> finishes, the next host command doesn't work: typing gives a <code>login:</code> prompt or odd output, and <code>virsh</code> or <code>ping</code> never runs</td>
+<td><code>virt-install --console pty</code> leaves your terminal attached to the VM's serial console after the install reboots it. What you type goes to the VM, not the host.</td>
+<td>Press <code>Ctrl+]</code> to detach, then run the command again. Reattach later with <code>virsh console &lt;vm&gt;</code>.</td>
+<td>The prompt is <code>host$</code> again; <code>virsh list</code> shows the VM <code>running</code> (KVM host).</td>
+</tr>
+<tr>
 <td>On the KVM host, <code>ping</code> or <code>ssh</code> says "obs.dg.lab: Name or service not known" (or <code>prod</code>/<code>prod2</code>), although the VM is running and its IP answers</td>
 <td>The <code>dglab</code> network's DNS (<code>virsh net-update ... dns-host</code>) answers only the VMs. The host resolves lab names from its own <code>/etc/hosts</code>, which doesn't list that VM.</td>
 <td><code>host$ sudo sh -c "echo '192.168.200.13 obs.dg.lab obs' &gt;&gt; /etc/hosts"</code> (use the VM's own address and names; How-To 2.1 and 9.7).</td>
@@ -250,6 +261,12 @@ hour.)</p>
 <td>The network was defined but not started, or not set to autostart after a host reboot.</td>
 <td><code>host$ virsh net-start dglab</code> then <code>virsh net-autostart dglab</code>.</td>
 <td><code>host$ virsh net-list --all</code> shows <code>dglab active yes</code>.</td>
+</tr>
+<tr>
+<td><code>sudo apt install pykickstart</code>: "E: Unable to locate package pykickstart"</td>
+<td>Recent Ubuntu releases (26.04) don't package <code>pykickstart</code>. <code>pip install</code> into the system Python is blocked too ("externally-managed-environment").</td>
+<td>Install it into a virtual environment, no <code>sudo</code> needed: <code>host$ python3 -m venv ~/.venvs/pykickstart &amp;&amp; ~/.venvs/pykickstart/bin/pip install pykickstart</code> (How-To 2.3).</td>
+<td><code>host$ ~/.venvs/pykickstart/bin/ksvalidator -v RHEL9 ks-prod.cfg</code> prints only "Checking kickstart file" (KVM host).</td>
 </tr>
 <tr>
 <td>Installer drops to the interactive menu instead of running the kickstart</td>
@@ -334,7 +351,7 @@ hour.)</p>
 <tr>
 <td><code>PRVE-10350</code> Current clock source is not set to the expected value [Expected = "tsc" ; Found = "kvm-clock"]</td>
 <td>The VM uses KVM's default clock source; Oracle's check expects the CPU's TSC.</td>
-<td>If <code>/sys/devices/system/clocksource/clocksource0/available_clocksource</code> lists <code>tsc</code>: <code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code>, reboot, and run the check again (How-To 3.5). If it doesn't, leave <code>kvm-clock</code>: the check is IGNORABLE.</td>
+<td>If <code>/sys/devices/system/clocksource/clocksource0/available_clocksource</code> lists <code>tsc</code>: <code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code>, reboot, and run the check again (How-To 3.5 on prod and prod2, 9.7 on obs). Run it on the server that reported it. If it doesn't, leave <code>kvm-clock</code>: the check is IGNORABLE.</td>
 <td><code>root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code>, then <code>oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp</code> passes (that server).</td>
 </tr>
 <tr>
@@ -549,6 +566,12 @@ hour.)</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>tmux new -s dup</code> on prod2: "-bash: tmux: command not found"</td>
+<td><code>tmux</code> was installed only on prod (for DBCA). Older copies of the guide installed it in section 4.1 on prod only.</td>
+<td><code>root# dnf -y install tmux</code> on prod2 (How-To 2.5 installs it on both servers).</td>
+<td><code>oracle$ tmux -V</code> prints a version (prod2).</td>
+</tr>
 <tr>
 <td><code>ORA-12528: listener: all appropriate instances are blocking new connections</code></td>
 <td>The auxiliary is in <code>NOMOUNT</code> and there's no static <code>proddb_stby</code> entry.</td>
@@ -766,6 +789,12 @@ hour.)</p>
 <td>No new <code>ORA-03135</code> in the primary's alert log.</td>
 </tr>
 <tr>
+<td>SCN test (How-To 8.3): <code>CURRENT_SCN</code> on prod2 is lower than the number noted on prod</td>
+<td>Apply hasn't caught up yet. On an idle primary, apply often stops a little short of the last commit until more redo arrives. Less often, apply is stopped (<code>MRP0</code> missing).</td>
+<td>Wait 10 seconds and query again. If it's still lower, run <code>alter system archive log current;</code> on prod. If that doesn't help, check <code>v$dataguard_process</code> for <code>MRP0</code> on prod2 (rows below).</td>
+<td><code>select current_scn from v$database;</code> on <strong>prod2</strong> is higher than the noted SCN.</td>
+</tr>
+<tr>
 <td><code>ORA-16853: apply lag has exceeded specified threshold</code> while transport lag is 0</td>
 <td>Redo arrives but isn't applied fast enough, or apply is stopped.</td>
 <td>Check <code>v$dataguard_process</code> for <code>MRP0</code>. If it's present, the standby is slow: check disk I/O and CPU on prod2.</td>
@@ -862,6 +891,12 @@ hour.)</p>
 <td><code>pdb1</code>'s saved state only exists for the other instance.</td>
 <td>On the new primary: <code>alter pluggable database pdb1 open;</code> and <code>alter pluggable database pdb1 save state;</code> (once per server).</td>
 <td><code>select name, open_mode from v$pdbs</code> is <code>READ WRITE</code> after the next switchover (new primary).</td>
+</tr>
+<tr>
+<td><code>connect dgtest/...@PDB1_RW</code> fails with <code>ORA-01017: invalid credential or not authorized</code> (How-To 9.3 or 9.4)</td>
+<td>Wrong password, or <code>dgtest</code> doesn't exist because How-To 4.5 was skipped. Looking in <code>CDB$ROOT</code> doesn't show it: it's a local user of <code>pdb1</code>.</td>
+<td>In <code>pdb1</code> on the <strong>current primary</strong>: create it with the How-To 4.5 box, or <code>alter user dgtest identified by "&lt;new password&gt;";</code>. The change reaches the standby through redo.</td>
+<td><code>alter session set container = pdb1;</code> then <code>select username, account_status from dba_users where username = 'DGTEST';</code> shows <code>OPEN</code> (primary).</td>
 </tr>
 <tr>
 <td>Applications get <code>ORA-12514</code> after a switchover</td>
