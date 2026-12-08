@@ -31,10 +31,14 @@ blockquote{margin:1em 0;padding:.2em 1em;border-left:4px solid var(--line);color
 .keybox h3{color:#0550ae;margin-top:1em}
 .keybox table{background:#fff}
 @media print{.keybox{break-inside:avoid}}
+td code{overflow-wrap:anywhere;word-break:normal}
+body.wide main{max-width:1500px}
+body.wide table{display:table;table-layout:auto}
+body.wide td:first-child{min-width:14em}
 </style></head>
 <body><main>
 <h1 id="oracle-data-guard-26ai-two-server-lab-on-kvmqemu">Oracle Data Guard 26ai — Two-Server Lab on KVM/QEMU</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-07 · Companion guide: <a href="Oracle-DataGuard-26ai-Common-Issues.html">Common Issues</a></p>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-08 · Companion guide: <a href="Oracle-DataGuard-26ai-Common-Issues.html">Common Issues</a></p>
 <nav class="toc"><strong>Contents</strong><ul><li><a href="#introduction">Introduction</a></li><li><a href="#1-requirements">1. Requirements</a></li><li><a href="#2-build-the-vms">2. Build the VMs</a></li><li><a href="#3-install-the-oracle-software">3. Install the Oracle software</a></li><li><a href="#4-create-the-primary-database">4. Create the primary database</a></li><li><a href="#5-prepare-the-primary-for-data-guard">5. Prepare the primary for Data Guard</a></li><li><a href="#6-create-the-physical-standby">6. Create the physical standby</a></li><li><a href="#7-configure-the-data-guard-broker">7. Configure the Data Guard broker</a></li><li><a href="#8-verify-end-to-end">8. Verify end to end</a></li><li><a href="#9-role-changes">9. Role changes</a></li><li><a href="#glossary">Glossary</a></li></ul></nav>
 <h2 id="introduction">Introduction</h2>
 <h3 id="what-this-guide-is">What this guide is</h3>
@@ -53,8 +57,10 @@ command, so the <em>why</em> is what helps you find and fix the errors you meet
 along the way.</p>
 <p><strong>Who it's for.</strong> You don't need to know Data Guard, database replication
 or Oracle Real Application Clusters (RAC) already. You should be
-comfortable with SQL and the Linux command line. You need root on the two
-VMs, which you create, and <code>sudo</code> on the KVM host for a few steps. If
+comfortable with SQL and the Linux command line. You need the root password of the
+two VMs, which you create, for the first login only. After that, the
+<code>oracle</code> user runs administration commands with <code>sudo</code>. You also need
+<code>sudo</code> on the KVM host for a few steps. If
 you're new to Oracle Database itself, read
 <a href="#oracle-database-basics">Oracle Database basics</a> first. Experienced DBAs
 can skip it. Every term the guide uses is defined in the
@@ -80,7 +86,7 @@ power. Two goals describe how well you're protected:</p>
 </tr>
 <tr>
 <td><strong>Disaster recovery (DR)</strong></td>
-<td>Getting the database running again after losing a <em>whole site</em> or all of its storage, usually from a copy somewhere else.</td>
+<td>Getting the database running again after losing a <em>whole site</em> or all of its storage, usually from an offsite copy.</td>
 </tr>
 <tr>
 <td><strong>Recovery point objective (RPO)</strong></td>
@@ -117,13 +123,12 @@ kinds, and Data Guard uses the first:</p>
 <tr>
 <td><strong>Logical replication</strong></td>
 <td>Reads the changes and turns them back into SQL statements (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>) that run on a separate, fully open database.</td>
-<td>Two different databases holding the same rows. They can differ in version, platform or even vendor.</td>
+<td>Two different databases holding the same rows. They can differ in version, platform or vendor.</td>
 </tr>
 </tbody>
 </table>
 <h3 id="oracle-database-basics">Oracle Database basics</h3>
-<p>Data Guard is built from ordinary Oracle Database parts. These are the
-ones this guide relies on.</p>
+<p>Data Guard is built from standard Oracle Database components.</p>
 <p><strong>Instance and database.</strong> An Oracle <em>database</em> is a set of files on disk.
 An <em>instance</em> is the memory and background processes that open and use
 those files. The instance's shared memory is the <strong>System Global Area
@@ -152,7 +157,7 @@ those files. The instance's shared memory is the <strong>System Global Area
 </tr>
 <tr>
 <td><strong>Server parameter file (spfile)</strong></td>
-<td>The instance's settings (initialization parameters), such as memory sizes and file locations. A plain-text version is called a <strong>pfile</strong>.</td>
+<td>The instance's settings (initialization parameters), such as memory sizes and file locations. The spfile is a binary file. A plain-text version is called a <strong>pfile</strong>.</td>
 </tr>
 <tr>
 <td><strong>Password file</strong></td>
@@ -413,7 +418,7 @@ It holds the same rows as the primary but isn't a block-for-block copy.</p>
   way; it needs Active Data Guard.</li>
 <li><strong>Leaving data out.</strong> SQL Apply can skip chosen schemas or tables.</li>
 </ul>
-<p><strong>Why it's rarely used for disaster recovery:</strong></p>
+<p><strong>Why a logical standby is rarely used for disaster recovery:</strong></p>
 <ul>
 <li><strong>Not everything is supported.</strong> Some data types, storage options and
   PL/SQL calls can't be replicated. Data types added after Oracle Database
@@ -432,9 +437,8 @@ It holds the same rows as the primary but isn't a block-for-block copy.</p>
 <p>Logical standby is still fully documented in 26ai (<em>Data Guard Concepts
 and Administration</em>) and isn't deprecated. For disaster recovery,
 reporting on the same data and most other needs, Oracle steers you to a
-physical standby, with Active Data Guard if you want to query it. Use a
-logical standby, or more often a transient one, when you need what's
-listed above.</p>
+physical standby, with Active Data Guard if you want to query the
+standby.</p>
 <p>Oracle AI Database 26ai is delivered as Release Updates (RUs) numbered
 23.26.x. This guide follows the <strong>Oracle AI Database 26ai documentation</strong>
 (Release 26); the books it relies on are listed under
@@ -644,9 +648,9 @@ that don't come up elsewhere in the guide:</p>
 <td>A manual (scripted) standby</td>
 </tr>
 <tr>
-<td><strong>Backup and managed services</strong></td>
-<td>Restore from backup, or let a cloud provider run the standby</td>
-<td>RMAN, Zero Data Loss Recovery Appliance, cloud-managed databases</td>
+<td><strong>Managed services</strong></td>
+<td>Let a cloud provider run the standby</td>
+<td>Cloud-managed databases</td>
 </tr>
 </tbody>
 </table>
@@ -826,40 +830,10 @@ before Data Guard, and it's still allowed with Standard Edition 2.</p>
 </tr>
 </tbody>
 </table>
-<h4 id="rman-backups-and-the-zero-data-loss-recovery-appliance">RMAN backups (and the Zero Data Loss Recovery Appliance)</h4>
-<p>Regular RMAN backups to disk, tape or object storage, restored when
-needed. Oracle's <strong>Zero Data Loss Recovery Appliance</strong> (ZDLRA) adds
-real-time redo transport to the backup appliance, so backups lose almost
-no data.</p>
-<table>
-<thead>
-<tr>
-<th>Advantages</th>
-<th>Disadvantages</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Needed anyway:</strong> the only option here that protects against logical errors, by restoring to a point in time.</td>
-<td>Recovery takes hours for a large database: restore, then roll forward.</td>
-</tr>
-<tr>
-<td>Included with every edition. Cheap storage.</td>
-<td>Data loss up to the last backed-up archived log (except with ZDLRA).</td>
-</tr>
-<tr>
-<td>ZDLRA gives near-zero data loss and validated backups.</td>
-<td>ZDLRA is a costly engineered system.</td>
-</tr>
-</tbody>
-</table>
-<p><strong>Best for:</strong> every database, as the base layer. Data Guard and the other
-options reduce recovery time; backups protect against mistakes.</p>
 <h4 id="cloud-managed-options">Cloud-managed options</h4>
 <p>Cloud databases with built-in standby or replication: for example
-<strong>Oracle Autonomous Database with Autonomous Data Guard</strong>, <strong>Oracle Base
-Database Service with managed Data Guard</strong>, and <strong>Amazon RDS for Oracle
-Multi-AZ</strong> (synchronous replication with automatic failover).</p>
+<strong>Oracle Autonomous Database with Autonomous Data Guard</strong> and <strong>Oracle
+Base Database Service with managed Data Guard</strong>.</p>
 <table>
 <thead>
 <tr>
@@ -950,15 +924,6 @@ Multi-AZ</strong> (synchronous replication with automatic failover).</p>
 <td>No</td>
 <td>No</td>
 <td>SE2 or EE on both servers</td>
-</tr>
-<tr>
-<td><strong>RMAN backups</strong></td>
-<td>Yes (backup)</td>
-<td>No (except ZDLRA)</td>
-<td>Hours</td>
-<td>No</td>
-<td>n/a</td>
-<td>Included</td>
 </tr>
 <tr>
 <td><strong>Cloud-managed</strong></td>
@@ -1117,13 +1082,13 @@ the commands.</p>
 </tr>
 <tr>
 <td><code>root#</code></td>
-<td>The named VM (<code>prod</code> or <code>prod2</code>)</td>
+<td>The named VM, only in the first OS step (2.5 step 1, and the matching obs step in 9.7), before the <code>oracle</code> user exists</td>
 <td><code>root</code></td>
 </tr>
 <tr>
 <td><code>oracle$</code></td>
-<td>The named VM (<code>prod</code> or <code>prod2</code>)</td>
-<td><code>oracle</code></td>
+<td>The named VM (<code>prod</code>, <code>prod2</code> or <code>obs</code>)</td>
+<td><code>oracle</code>; commands that need root privileges start with <code>sudo</code></td>
 </tr>
 <tr>
 <td><code>sqlplus ... &lt;&lt;'EOF'</code></td>
@@ -1145,8 +1110,17 @@ the commands.</p>
 <p>Running a correct command on the wrong server is one of the most common
 lab mistakes — check the label before you paste.</p>
 <p>Each box holds commands for <strong>one user</strong> only: <code>host$</code>, <code>root#</code> or
-<code>oracle$</code>. When a step needs both <code>root</code> and <code>oracle</code>, it uses separate
-boxes, so a Copy never pastes a command into the wrong user's shell.</p>
+<code>oracle$</code>, so a Copy never pastes a command into the wrong user's shell.
+On the VMs, <code>root#</code> appears only in the first OS step (2.5 step 1, and
+the matching obs step in 9.7), because the <code>oracle</code> user doesn't exist
+before that step. That step adds <code>oracle</code> to the <code>wheel</code> group. From then
+on, every VM command runs as <code>oracle</code>, and commands that need root
+privileges start with <code>sudo</code>.</p>
+<p><em>Why <code>sudo</code> instead of a <code>root</code> login:</em> each privileged command is marked
+by <code>sudo</code> in the box, so you can see which commands change the system.
+You need only one login on each VM, and <code>sudo</code> writes every command to
+the system journal (<code>journalctl _COMM=sudo</code>), with the time and the user
+who ran the command.</p>
 <p><strong>SQL*Plus runs as a here-document.</strong> Every SQL box is a single
 <code>oracle$</code> command that feeds the statements to SQL*Plus and exits when
 they're done, so the whole box can be copied and pasted at once:</p>
@@ -1353,10 +1327,10 @@ filesystem, and the reverse. A full recovery area is the most common reason
 a lab primary stops (<code>ORA-00257</code> / <code>ORA-19809</code>).</p>
 <p>Verify (both servers):</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /etc/oracle-release                  # Oracle Linux Server release 9.x
-root# uname -r                                 # ...el9uek... = UEK kernel
-root# nproc; free -g; swapon --show            # 8 CPUs, ~32 GB RAM, 16 GB swap
-root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the sizes above
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /etc/oracle-release                  # Oracle Linux Server release 9.x
+oracle$ uname -r                                 # ...el9uek... = UEK kernel
+oracle$ nproc; free -g; swapon --show            # 8 CPUs, ~32 GB RAM, 16 GB swap
+oracle$ df -h /u01 /u02/oradata /u03/fra         # all three mounted with the sizes above
 </code></pre></div>
 <h3 id="13-operating-system-configuration-both-servers">1.3 Operating system configuration (both servers)</h3>
 <table>
@@ -1372,6 +1346,16 @@ root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the size
 <td>Oracle preinstall package</td>
 <td><code>dnf install oracle-ai-database-preinstall-26ai</code> (the 26ai name in the Installation Guide for Linux, for Oracle Linux 8, 9 and 10)</td>
 <td>Creates the <code>oracle</code> user and its groups and sets kernel parameters and shell limits. Doing this by hand is where subtle differences between the two servers creep in.</td>
+</tr>
+<tr>
+<td><code>oracle</code> in the <code>wheel</code> group</td>
+<td><code>usermod -aG wheel oracle</code> (section 2.5, step 1)</td>
+<td>On Oracle Linux, <code>/etc/sudoers</code> lets members of <code>wheel</code> run any command with <code>sudo</code>. The <code>oracle</code> user then does all the administration, and <code>sudo</code> logs each privileged command.</td>
+</tr>
+<tr>
+<td><code>bash-completion</code> package</td>
+<td><code>dnf install bash-completion</code> when the package is missing</td>
+<td>Tab completes commands, options and file names, for example for <code>systemctl</code>, <code>dnf</code> and <code>firewall-cmd</code>. A minimal install doesn't always include the package.</td>
 </tr>
 <tr>
 <td>Same <code>oracle</code> UID/GID on both</td>
@@ -1429,15 +1413,16 @@ under load. If you change the SGA, set <code>vm.nr_hugepages</code> to
 (SGA in MB / 2) + about 50.</p>
 <p>Verify (both servers):</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# id oracle                                         # same uid/gid on both
-root# getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
-root# ping -c2 prod2.dg.lab                             # run on prod; reverse on prod2
-root# chronyc tracking | grep -E 'Leap|System time'     # Leap status: Normal
-root# firewall-cmd --list-ports                         # contains 1521/tcp
-root# grep -i huge /proc/meminfo                        # HugePages_Total: 8250
-root# cat /sys/kernel/mm/transparent_hugepage/enabled   # [never]
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
-root# getenforce
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ id                                                # same uid/gid on both; groups include wheel
+oracle$ rpm -q bash-completion                           # bash-completion-&lt;version&gt;
+oracle$ getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
+oracle$ ping -c2 prod2.dg.lab                             # run on prod; reverse on prod2
+oracle$ chronyc tracking | grep -E 'Leap|System time'     # Leap status: Normal
+oracle$ sudo firewall-cmd --list-ports                    # contains 1521/tcp
+oracle$ grep -i huge /proc/meminfo                        # HugePages_Total: 8250
+oracle$ cat /sys/kernel/mm/transparent_hugepage/enabled   # [never]
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
+oracle$ getenforce
 </code></pre></div>
 <h3 id="14-oracle-software-both-servers">1.4 Oracle software (both servers)</h3>
 <table>
@@ -1573,11 +1558,6 @@ production data.</p>
   database, even if it's never opened. It needs the same edition, license
   metric and options as the primary. There's no "license it only after a
   failover" arrangement for Data Guard.</li>
-<li><strong>The "10-day rule" doesn't cover Data Guard.</strong> That rule lets an
-  unlicensed server run the database for up to 10 separate days a year, but
-  only in a <strong>failover cluster with shared storage</strong>, where the second node
-  runs the database only after the first one fails. Data Guard standbys,
-  scripted (manual) standbys and storage mirroring don't qualify.</li>
 <li><strong>License the standby at its own size.</strong> Processor licenses are counted
   on the standby server's cores, so a smaller standby needs fewer licenses,
   at the cost of running slower after a role change. On virtual machines,
@@ -1602,11 +1582,6 @@ production data.</p>
 <li><strong>Flashback Database</strong> and <strong>Diagnostics/Tuning Packs</strong> follow your
   normal Enterprise Edition entitlements. In a lab, set
   <code>CONTROL_MANAGEMENT_PACK_ACCESS</code> to match what you're licensed for.</li>
-<li><strong>Ways to lower the cost of DR:</strong> a smaller, fully licensed standby; a
-  failover cluster that can use the 10-day rule (one site only, shared
-  storage); backups with a tested restore plan (no standby licenses, but
-  hours to recover); or a cloud service whose price includes the database
-  license and standby.</li>
 <li><strong>This lab:</strong> building it on your own machines to learn is covered by
   Oracle's developer (OTN) license, which allows non-production
   development, testing and prototyping. The rules above apply once a
@@ -1629,12 +1604,12 @@ production data.</p>
 </tr>
 <tr>
 <td><code>dnf</code></td>
-<td>VMs (<code>root</code>)</td>
+<td>VMs (<code>oracle</code> with <code>sudo</code>)</td>
 <td>Install the preinstall package and OS updates.</td>
 </tr>
 <tr>
 <td><code>hostnamectl</code>, <code>chronyc</code>, <code>firewall-cmd</code>, <code>sysctl</code></td>
-<td>VMs (<code>root</code>)</td>
+<td>VMs (<code>oracle</code> with <code>sudo</code>)</td>
 <td>Set the hostname, time sync, firewall ports and kernel/HugePages settings.</td>
 </tr>
 <tr>
@@ -2045,10 +2020,19 @@ host$ ssh root@prod2.dg.lab hostname           # prod2.dg.lab
 <h3 id="25-configure-the-os-on-both-servers">2.5 Configure the OS on both servers</h3>
 <p>Run <strong>every</strong> step in this section on <strong>prod and on prod2</strong>. Steps that
 differ between the two servers say so.</p>
-<p><strong>Step 1: update the OS and install the Oracle preinstall package.</strong></p>
+<p><strong>Step 1: update the OS, install the Oracle preinstall package and
+<code>bash-completion</code>, and give <code>oracle</code> <code>sudo</code> rights.</strong> This is the only
+step on prod and prod2 that runs as <code>root</code>: the <code>oracle</code> user doesn't
+exist until the preinstall package creates the user. Log in from the KVM
+host with <code>ssh root@prod.dg.lab</code> and <code>ssh root@prod2.dg.lab</code>, using the
+root password from the kickstart (section 2.3).</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
+root# usermod -aG wheel oracle
+root# id -nG oracle                            # includes wheel
+root# passwd oracle                            # set the oracle OS password; sudo asks for this password
 root# reboot
 </code></pre></div>
 <p><em>Why:</em> the preinstall package creates <code>oracle</code>, <code>oinstall</code>, <code>dba</code>,
@@ -2057,13 +2041,31 @@ parameters and the <code>nofile</code>/<code>nproc</code>/<code>memlock</code> l
 both servers run the same UEK kernel and package versions. The reboot
 loads the new kernel. <code>tmux</code> keeps long jobs (DBCA in section 4, the
 RMAN duplicate in section 6) running if your SSH session drops. Both
-servers need it, because the duplicate runs on prod2.</p>
+servers need <code>tmux</code>, because the duplicate runs on prod2.</p>
+<p><em>Why <code>bash-completion</code>:</em> Tab then completes commands, options and file
+names, for example for <code>systemctl</code>, <code>dnf</code> and <code>firewall-cmd</code>. A minimal
+install may already include the package. <code>rpm -q</code> checks first, so <code>dnf</code>
+runs only when the package is missing. Completion works in each new login
+shell.</p>
+<p><em>Why <code>wheel</code>:</em> on Oracle Linux, <code>/etc/sudoers</code> lets members of the
+<code>wheel</code> group run any command with <code>sudo</code>, after typing their own
+password. From here on, log in to the VMs as <code>oracle</code> only, and start
+each command that needs root privileges with <code>sudo</code>. The reboot ends the
+<code>root</code> session; the next <code>oracle</code> login picks up the new group.</p>
+<p>After the reboot, log in as <code>oracle</code>:</p>
+<p>On the <strong>KVM host</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@prod.dg.lab                   # and ssh oracle@prod2.dg.lab in a second terminal
+</code></pre></div>
+<p>Check that <code>sudo</code> works:</p>
+<p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo whoami                            # asks for the oracle password, then prints root
+</code></pre></div>
 <p><strong>Optional: install extra tools.</strong> None of these is needed for Data Guard.
 Install them if you want a more comfortable working environment:</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y groupinstall base-x
-root# dnf -y install bash-completion mlocate oracle-epel-release-el9
-root# updatedb                                 # build the locate database once
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo dnf -y groupinstall base-x
+oracle$ sudo dnf -y install mlocate oracle-epel-release-el9
+oracle$ sudo updatedb                            # build the locate database once
 </code></pre></div>
 <p><em>Why:</em></p>
 <ul>
@@ -2072,9 +2074,6 @@ root# updatedb                                 # build the locate database once
   on the VM and display them on your desktop over <code>ssh -X oracle@prod</code>.
   This guide uses silent installs, so you don't need X, but it's useful
   for exploring. It's a large group and adds a few hundred MB.</li>
-<li><strong><code>bash-completion</code></strong> completes commands, options and file names when
-  you press Tab, for example for <code>systemctl</code> and <code>dnf</code>. It works in new
-  login shells.</li>
 <li><strong><code>mlocate</code></strong> gives you <code>locate</code>, a fast way to find files such as
   <code>alert_proddb.log</code> or <code>tnsnames.ora</code>. <code>updatedb</code> builds its index; after
   that a daily timer keeps it up to date.</li>
@@ -2086,22 +2085,27 @@ root# updatedb                                 # build the locate database once
 </ul>
 <p><strong>Step 2: add both servers to <code>/etc/hosts</code>.</strong></p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat &gt;&gt; /etc/hosts &lt;&lt;'EOF2'
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo tee -a /etc/hosts &gt;/dev/null &lt;&lt;'EOF2'
 192.168.200.11  prod.dg.lab   prod
 192.168.200.12  prod2.dg.lab  prod2
 EOF2
 </code></pre></div>
+<p><em>Why <code>sudo tee</code> and not <code>sudo cat &gt;&gt;</code>:</em> the shell opens the file named
+after <code>&gt;&gt;</code> before <code>sudo</code> runs, as <code>oracle</code>, so <code>sudo cat &gt;&gt; /etc/hosts</code>
+fails with "Permission denied". <code>tee</code> runs under <code>sudo</code> and opens the
+file as root. <code>-a</code> appends instead of overwriting, and <code>&gt;/dev/null</code>
+hides the copy of the lines that <code>tee</code> also prints.</p>
 <p><em>Why:</em> libvirt's DNS already resolves these names, but <code>/etc/hosts</code> keeps
 resolution working even if the <code>dglab</code> network or its <code>dnsmasq</code> is
 restarted. You don't want a name lookup failure to stop redo transport.</p>
 <p><strong>Step 3: configure HugePages for the 16 GB SGA.</strong></p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat &gt; /etc/sysctl.d/99-oracle-hugepages.conf &lt;&lt;'EOF2'
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo tee /etc/sysctl.d/99-oracle-hugepages.conf &gt;/dev/null &lt;&lt;'EOF2'
 # 16 GB SGA / 2 MB pages = 8192, plus headroom
 vm.nr_hugepages = 8250
 EOF2
-root# sysctl --system
-root# grep HugePages_Total /proc/meminfo       # 8250; if lower, reboot so the pages are allocated at boot
+oracle$ sudo sysctl --system
+oracle$ grep HugePages_Total /proc/meminfo       # 8250; if lower, reboot so the pages are allocated at boot
 </code></pre></div>
 <p><em>Why:</em> a 16 GB SGA in 4 KB pages needs millions of page-table entries for
 each Oracle process. HugePages cut that overhead and can never be swapped
@@ -2109,10 +2113,9 @@ out. If <code>HugePages_Total</code> is below 8250 after <code>sysctl</code>, me
 too fragmented to find enough free 2 MB blocks, and a reboot fixes it.</p>
 <p><strong>Step 4: create the Oracle directories.</strong></p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
-root# chown -R oracle:oinstall /u01 /u02 /u03
-root# chmod -R 775 /u01 /u02 /u03
-root# passwd oracle                            # set the oracle OS password
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
+oracle$ sudo chown -R oracle:oinstall /u01 /u02 /u03
+oracle$ sudo chmod -R 775 /u01 /u02 /u03
 </code></pre></div>
 <p><em>Why:</em> the installer, DBCA and RMAN duplicate all expect these paths to
 exist and to be writable by <code>oracle</code>, <strong>on both servers</strong>. A missing
@@ -2183,22 +2186,24 @@ step, and copying it again later, quick.</p>
 <p>Run this on <strong>prod and on prod2</strong>. Every line must give the expected
 result before you continue to section 3.</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# hostname -f                                         # prod.dg.lab / prod2.dg.lab
-root# ip -4 -br addr                                      # 192.168.200.11 / .12
-root# getent hosts prod.dg.lab prod2.dg.lab               # both resolve
-root# ping -c2 prod2.dg.lab                               # on prod (use prod.dg.lab on prod2)
-root# df -h /u01 /u02/oradata /u03/fra                    # ~50 / ~100 / ~100 GB
-root# swapon --show                                       # 16G
-root# id oracle                                           # same uid/gid on both servers
-root# su - oracle -c 'ulimit -l'                          # memlock &gt;= 16896000 KB (large enough for the 16 GB SGA)
-root# grep -E 'HugePages_(Total|Free)' /proc/meminfo      # Total 8250, Free 8250 (no database yet)
-root# cat /sys/kernel/mm/transparent_hugepage/enabled     # [never]
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
-root# chronyc tracking | grep -E 'Leap status'            # Normal
-root# firewall-cmd --list-ports                           # 1521/tcp
-root# getenforce                                          # Enforcing (same on both)
-root# ls -ld /u01/app/oracle /u02/oradata /u03/fra        # owned by oracle:oinstall
-root# su - oracle -c 'echo $ORACLE_SID'                   # proddb / proddb_stby
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ hostname -f                                         # prod.dg.lab / prod2.dg.lab
+oracle$ ip -4 -br addr                                      # 192.168.200.11 / .12
+oracle$ getent hosts prod.dg.lab prod2.dg.lab               # both resolve
+oracle$ ping -c2 prod2.dg.lab                               # on prod (use prod.dg.lab on prod2)
+oracle$ df -h /u01 /u02/oradata /u03/fra                    # ~50 / ~100 / ~100 GB
+oracle$ swapon --show                                       # 16G
+oracle$ id                                                  # same uid/gid on both servers; groups include wheel
+oracle$ sudo whoami                                         # root
+oracle$ rpm -q bash-completion                              # bash-completion-&lt;version&gt;
+oracle$ ulimit -l                                           # memlock &gt;= 16896000 KB (large enough for the 16 GB SGA)
+oracle$ grep -E 'HugePages_(Total|Free)' /proc/meminfo      # Total 8250, Free 8250 (no database yet)
+oracle$ cat /sys/kernel/mm/transparent_hugepage/enabled     # [never]
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
+oracle$ chronyc tracking | grep -E 'Leap status'            # Normal
+oracle$ sudo firewall-cmd --list-ports                      # 1521/tcp
+oracle$ getenforce                                          # Enforcing (same on both)
+oracle$ ls -ld /u01/app/oracle /u02/oradata /u03/fra        # owned by oracle:oinstall
+oracle$ echo $ORACLE_SID                                    # proddb / proddb_stby
 </code></pre></div>
 <p><strong>Why check <code>memlock</code>:</strong> if the <code>oracle</code> user can't lock at least the size
 of the SGA, the database ignores HugePages without any error and allocates
@@ -2378,21 +2383,21 @@ if the VM isn't using the <code>tsc</code> clock source. The kickstart in sectio
 2.3 sets it, but check it before running the checks, and fix it if
 needed.</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
 </code></pre></div>
 <p>If it shows <code>tsc</code>, go straight to the prerequisite checks below. If it
 shows <code>kvm-clock</code>, the VM was installed without <code>clocksource=tsc</code> on the
 kernel command line. Fix it on <strong>each server that shows <code>kvm-clock</code></strong>:</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
-root# grubby --update-kernel=ALL --args=&quot;clocksource=tsc tsc=reliable&quot;
-root# reboot
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
+oracle$ sudo grubby --update-kernel=ALL --args=&quot;clocksource=tsc tsc=reliable&quot;
+oracle$ sudo reboot
 </code></pre></div>
 <p>After the reboot, verify on the same server:</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
-root# grubby --info=DEFAULT | grep args                                   # includes clocksource=tsc tsc=reliable
-root# dmesg | grep -i 'clocksource\|tsc'                                  # &quot;Switched to clocksource tsc&quot;; no &quot;Marking TSC unstable&quot;
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ sudo grubby --info=DEFAULT | grep args                              # includes clocksource=tsc tsc=reliable
+oracle$ sudo dmesg | grep -i 'clocksource\|tsc'                             # &quot;Switched to clocksource tsc&quot;; no &quot;Marking TSC unstable&quot;
 </code></pre></div>
 <p><strong>Why:</strong> KVM guests use the <code>kvm-clock</code> clock source by default. The
 check looks for <code>tsc</code> because reading the TSC is faster, and Oracle reads
@@ -2432,7 +2437,7 @@ failures and where they're fixed:</p>
 </tr>
 <tr>
 <td>Missing package</td>
-<td><code>dnf -y install &lt;package&gt;</code> as <code>root</code>, then run the check again.</td>
+<td><code>sudo dnf -y install &lt;package&gt;</code>, then run the check again.</td>
 </tr>
 <tr>
 <td>Hostname / <code>/etc/hosts</code></td>
@@ -2469,10 +2474,11 @@ empty.</code> The prerequisite check in 3.5 already wrote its logs into
 only a warning: the install carries on. Don't delete the directory's
 contents to silence it.</p>
 <p>When the installer finishes, it lists the root scripts to run. Run them
-<strong>as root, on the same server, in this order</strong>:</p>
+<strong>with <code>sudo</code>, on the same server, in this order</strong> (the scripts must
+run as root):</p>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
-root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
+oracle$ sudo /u01/app/oracle/product/26ai/dbhome_1/root.sh
 </code></pre></div>
 <p><strong>Why apply the RU during install:</strong> <code>-applyRU</code> patches the home before
 it's registered and linked, so there's no separate <code>opatch apply</code> step to
@@ -3317,8 +3323,8 @@ fails:</p>
 <p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ tmux new -s dup                          # reattach later with: tmux attach -t dup
 </code></pre></div>
-<p>If it says <code>tmux: command not found</code>, install it first, as <code>root</code> on
-prod2: <code>dnf -y install tmux</code>.</p>
+<p>If the shell says <code>tmux: command not found</code>, install <code>tmux</code> first on
+prod2: <code>sudo dnf -y install tmux</code>.</p>
 <p>On <strong>prod2</strong>, inside <code>tmux</code>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ read -rsp 'SYS password: ' SYSPW; echo
 </code></pre></div>
@@ -5116,6 +5122,8 @@ never runs a database.</p>
 <p>On <strong>obs</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
+root# usermod -aG wheel oracle
 root# cat &gt;&gt; /etc/hosts &lt;&lt;'EOF2'
 192.168.200.11  prod.dg.lab   prod
 192.168.200.12  prod2.dg.lab  prod2
@@ -5124,8 +5132,16 @@ EOF2
 root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u01/stage
 root# chown -R oracle:oinstall /u01
 root# chmod -R 775 /u01
-root# passwd oracle                            # set the oracle OS password
+root# passwd oracle                            # set the oracle OS password; sudo asks for this password
 root# reboot
+</code></pre></div>
+<p>As on prod and prod2 (section 2.5, step 1), this is the only <code>root</code> box
+on obs. After the reboot, log in as <code>oracle</code> and check that <code>sudo</code> works:</p>
+<p>On the <strong>KVM host</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@obs.dg.lab
+</code></pre></div>
+<p>On <strong>obs</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo whoami                            # asks for the oracle password, then prints root
 </code></pre></div>
 <p>On <strong>obs</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat &gt;&gt; ~/.bash_profile &lt;&lt;'EOF2'
@@ -5166,21 +5182,21 @@ prod2. New RUs often need a newer OPatch than the one in the image.</p>
 prod2 (section 3.5). Otherwise they fail with <code>PRVE-10350</code> (Expected
 <code>tsc</code>, Found <code>kvm-clock</code>).</p>
 <p>On <strong>obs</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
 </code></pre></div>
 <p>If it shows <code>tsc</code>, go on to the prerequisite checks below. If it shows
 <code>kvm-clock</code>, <code>ks-obs.cfg</code> didn't put <code>clocksource=tsc</code> on the kernel
 command line (for example, because <code>ks-prod.cfg</code> was written without it).
 Fix it:</p>
 <p>On <strong>obs</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
-root# grubby --update-kernel=ALL --args=&quot;clocksource=tsc tsc=reliable&quot;
-root# reboot
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
+oracle$ sudo grubby --update-kernel=ALL --args=&quot;clocksource=tsc tsc=reliable&quot;
+oracle$ sudo reboot
 </code></pre></div>
 <p>After the reboot, verify:</p>
 <p>On <strong>obs</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
-root# grubby --info=DEFAULT | grep args                                   # includes clocksource=tsc tsc=reliable
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ sudo grubby --info=DEFAULT | grep args                              # includes clocksource=tsc tsc=reliable
 </code></pre></div>
 <p><em>Why:</em> the same check runs on obs as on the database servers, and it has
 the same fix. If <code>tsc</code> isn't available, stay on <code>kvm-clock</code>: <code>PRVE-10350</code>
@@ -5202,8 +5218,8 @@ reports (see the table in section 3.5) before installing:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp -ignorePrereqFailure
 </code></pre></div>
 <p>On <strong>obs</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# /u01/app/oraInventory/orainstRoot.sh
-root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo /u01/app/oraInventory/orainstRoot.sh
+oracle$ sudo /u01/app/oracle/product/26ai/dbhome_1/root.sh
 </code></pre></div>
 <p>Give obs the same <code>tnsnames.ora</code> as the database servers, then check it
 can reach both:</p>
@@ -5711,6 +5727,10 @@ guide. Data Guard terms are explained in more detail in
 <tr>
 <td><strong>Static registration</strong></td>
 <td>Listing a service in <code>listener.ora</code> so the listener can connect to an instance that's down or in <code>NOMOUNT</code>. The broker needs it to restart databases.</td>
+</tr>
+<tr>
+<td><strong><code>sudo</code> / <code>wheel</code> group</strong></td>
+<td><code>sudo</code> runs one command as <code>root</code> and records the command in the system journal. On Oracle Linux, members of the <code>wheel</code> group may use <code>sudo</code> for any command. This lab adds <code>oracle</code> to <code>wheel</code> (section 2.5, step 1), so <code>oracle</code> does all the work on the VMs.</td>
 </tr>
 <tr>
 <td><strong>Switchover</strong></td>

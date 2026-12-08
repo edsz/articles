@@ -31,10 +31,14 @@ blockquote{margin:1em 0;padding:.2em 1em;border-left:4px solid var(--line);color
 .keybox h3{color:#0550ae;margin-top:1em}
 .keybox table{background:#fff}
 @media print{.keybox{break-inside:avoid}}
+td code{overflow-wrap:anywhere;word-break:normal}
+body.wide main{max-width:1500px}
+body.wide table{display:table;table-layout:auto}
+body.wide td:first-child{min-width:14em}
 </style></head>
-<body><main>
+<body class="wide"><main>
 <h1 id="oracle-data-guard-26ai-common-issues">Oracle Data Guard 26ai — Common Issues</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-07</p>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-08</p>
 <nav class="toc"><strong>Contents</strong><ul><li><a href="#how-to-troubleshoot">How to troubleshoot</a></li><li><a href="#a-kvm-host-and-vms">A. KVM host and VMs</a></li><li><a href="#b-oracle-software-install">B. Oracle software install</a></li><li><a href="#c-creating-the-primary-dbca">C. Creating the primary (DBCA)</a></li><li><a href="#d-primary-prep-and-oracle-net">D. Primary prep and Oracle Net</a></li><li><a href="#e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</a></li><li><a href="#f-data-guard-broker">F. Data Guard broker</a></li><li><a href="#g-redo-transport-and-apply-day-to-day">G. Redo transport and apply (day to day)</a></li><li><a href="#h-switchover-failover-reinstate-fsfo">H. Switchover, failover, reinstate, FSFO</a></li><li><a href="#i-snapshots-and-vm-operations">I. Snapshots and VM operations</a></li><li><a href="#error-code-index">Error code index</a></li></ul></nav>
 <p>Symptom → cause → fix tables for the two-server lab built in the
 <a href="Oracle-DataGuard-26ai-HowTo.html">How-To guide</a>. Problems are grouped by the
@@ -95,8 +99,10 @@ fix has a verification command and says <strong>which server it runs on</strong>
 <code>ORACLE_HOME=/u01/app/oracle/product/26ai/dbhome_1</code>. If your environment
 differs, substitute your names first.</p>
 <p>New to Data Guard? Terms such as <em>redo</em>, <em>apply lag</em> and <em>static registration</em> are defined in the How-To guide's <a href="Oracle-DataGuard-26ai-HowTo.html#glossary">Glossary</a>.</p>
-<p>Prompts show where a command runs: <code>host$</code> (KVM host), <code>root#</code> / <code>oracle$</code>
-(the named VM). Single statements in the tables keep a short prefix that
+<p>Prompts show where a command runs: <code>host$</code> (KVM host), <code>oracle$</code> (the
+named VM, as <code>oracle</code>; commands that need root privileges start with
+<code>sudo</code>), and <code>root#</code> only before <code>oracle</code> is in the <code>wheel</code> group
+(How-To 2.5 step 1). Single statements in the tables keep a short prefix that
 names the tool: <code>SQL&gt;</code> (SQL*Plus as <code>SYSDBA</code>), <code>DGMGRL&gt;</code> (the broker) and
 <code>RMAN&gt;</code>. Run them as <code>oracle</code> the same way the How-To does, in a
 here-document: <code>sqlplus -s / as sysdba &lt;&lt;'EOF'</code>, <code>dgmgrl -silent
@@ -128,19 +134,34 @@ lines, text after <code>#</code> is a note, not part of the command.</p>
 </thead>
 <tbody>
 <tr>
-<td>Primary alert log</td>
+<td>Alert log, <code>proddb</code></td>
 <td><code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code></td>
 <td>prod</td>
 </tr>
 <tr>
-<td>Standby alert log</td>
+<td>Alert log, <code>proddb_stby</code></td>
 <td><code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code></td>
 <td>prod2</td>
 </tr>
 <tr>
-<td>Broker log</td>
-<td><code>drcproddb.log</code> / <code>drcproddb_stby.log</code> in the same <code>trace</code> directory</td>
-<td>prod / prod2</td>
+<td>Broker log, <code>proddb</code></td>
+<td><code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/drcproddb.log</code></td>
+<td>prod</td>
+</tr>
+<tr>
+<td>Broker log, <code>proddb_stby</code></td>
+<td><code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/drcproddb_stby.log</code></td>
+<td>prod2</td>
+</tr>
+<tr>
+<td>Trace files (<code>*.trc</code>), <code>proddb</code></td>
+<td><code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/</code></td>
+<td>prod</td>
+</tr>
+<tr>
+<td>Trace files (<code>*.trc</code>), <code>proddb_stby</code></td>
+<td><code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/</code></td>
+<td>prod2</td>
 </tr>
 <tr>
 <td>Broker view of a member</td>
@@ -159,8 +180,18 @@ lines, text after <code>#</code> is a note, not part of the command.</p>
 </tr>
 <tr>
 <td>Listener log</td>
-<td><code>$ORACLE_BASE/diag/tnslsnr/&lt;short hostname&gt;/listener/trace/listener.log</code></td>
-<td>both</td>
+<td><code>$ORACLE_BASE/diag/tnslsnr/prod/listener/trace/listener.log</code></td>
+<td>prod</td>
+</tr>
+<tr>
+<td>Listener log</td>
+<td><code>$ORACLE_BASE/diag/tnslsnr/prod2/listener/trace/listener.log</code></td>
+<td>prod2</td>
+</tr>
+<tr>
+<td>Observer log</td>
+<td><code>/home/oracle/fsfo_obs1.log</code></td>
+<td>obs</td>
 </tr>
 <tr>
 <td>RMAN duplicate log</td>
@@ -175,15 +206,17 @@ lines, text after <code>#</code> is a note, not part of the command.</p>
 <tr>
 <td>Installer logs</td>
 <td><code>/u01/app/oraInventory/logs/</code></td>
-<td>both</td>
+<td>prod, prod2, obs</td>
 </tr>
 <tr>
 <td>VM / QEMU log</td>
-<td><code>/var/log/libvirt/qemu/&lt;vm&gt;.log</code></td>
-<td>host</td>
+<td><code>/var/log/libvirt/qemu/&lt;vm&gt;.log</code> (<code>prod.log</code>, <code>prod2.log</code>, <code>obs.log</code>)</td>
+<td>KVM host</td>
 </tr>
 </tbody>
 </table>
+<p><code>$ORACLE_BASE</code> is <code>/u01/app/oracle</code> on prod, prod2 and obs (set in the <code>oracle</code> user's profile, How-To 2.5 step 5). Run <code>echo $ORACLE_BASE</code> as <code>oracle</code> to check it.</p>
+<p>The logs stay with the <strong>database</strong>, not the role: after a switchover, <code>proddb</code>'s alert log on prod is the standby's, and <code>proddb_stby</code>'s on prod2 is the primary's. Below, "the primary's alert log" means the one on whichever server is the primary at the time.</p>
 <p>Error codes and fixes here follow the Oracle AI Database 26ai documentation; the How-To guide's <a href="Oracle-DataGuard-26ai-HowTo.html#oracle-documentation-26ai">Oracle documentation (26ai)</a> section lists the books.</p>
 <p>Show the first <code>ORA-</code> errors in an alert log since a given time:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ adrci exec=&quot;set home diag/rdbms/proddb/proddb; show alert -p \&quot;message_text like '%ORA-%' and originating_timestamp &gt; systimestamp - 1/24\&quot; -term&quot;
@@ -290,13 +323,13 @@ hour.)</p>
 <td><code>dnf</code> fails inside a VM; can't reach the internet</td>
 <td>NAT not working: wrong gateway or nameserver, or IP forwarding / the firewall on the host.</td>
 <td>The gateway and nameserver must both be <code>192.168.200.1</code> (kickstart <code>network</code> line). On the Ubuntu host, check <code>sysctl net.ipv4.ip_forward</code> is <code>1</code>, and that <code>ufw</code> isn't dropping forwarded traffic: with <code>ufw</code> enabled, set <code>DEFAULT_FORWARD_POLICY="ACCEPT"</code> in <code>/etc/default/ufw</code> (or add <code>ufw route allow</code> rules for <code>virbr-dg</code>), then <code>sudo ufw reload</code>.</td>
-<td><code>root# ping -c2 192.168.200.1</code> and <code>root# getent hosts yum.oracle.com</code> (both VMs).</td>
+<td><code>oracle$ ping -c2 192.168.200.1</code> and <code>oracle$ getent hosts yum.oracle.com</code> (both VMs).</td>
 </tr>
 <tr>
 <td><code>hostname -f</code> returns <code>localhost</code> or the wrong name</td>
 <td>The hostname wasn't set, or <code>/etc/hosts</code> maps it to 127.0.0.1.</td>
-<td><code>root# hostnamectl set-hostname prod.dg.lab</code> (or <code>prod2.dg.lab</code>). Keep only the 192.168.200.x lines for the lab hosts in <code>/etc/hosts</code>.</td>
-<td><code>root# hostname -f</code> and <code>getent hosts $(hostname -f)</code> return the 192.168.200.x address.</td>
+<td><code>oracle$ sudo hostnamectl set-hostname prod.dg.lab</code> (or <code>prod2.dg.lab</code>). Keep only the 192.168.200.x lines for the lab hosts in <code>/etc/hosts</code>.</td>
+<td><code>oracle$ hostname -f</code> and <code>getent hosts $(hostname -f)</code> return the 192.168.200.x address.</td>
 </tr>
 <tr>
 <td>Guests are very slow; host is swapping</td>
@@ -308,31 +341,49 @@ hour.)</p>
 <td><code>HugePages_Total</code> is lower than 8250</td>
 <td>Memory was already fragmented when <code>sysctl</code> ran.</td>
 <td>Reboot the VM so the pages are reserved at boot.</td>
-<td><code>root# grep HugePages_Total /proc/meminfo</code> shows 8250 (that VM).</td>
+<td><code>oracle$ grep HugePages_Total /proc/meminfo</code> shows 8250 (that VM).</td>
 </tr>
 <tr>
 <td><code>cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>kvm-clock</code></td>
 <td>The kernel arguments <code>clocksource=tsc tsc=reliable</code> are missing (kickstart <code>bootloader --append</code> didn't include them).</td>
-<td><code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code> then reboot (How-To 3.5).</td>
-<td><code>root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code> (that VM).</td>
+<td><code>oracle$ sudo grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code> then reboot (How-To 3.5).</td>
+<td><code>oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code> (that VM).</td>
 </tr>
 <tr>
 <td><code>transparent_hugepage/enabled</code> still shows <code>[always]</code></td>
 <td>The kernel argument is missing (kickstart <code>bootloader --append</code> was skipped).</td>
-<td><code>root# grubby --update-kernel=ALL --args="transparent_hugepage=never"</code> then reboot.</td>
-<td><code>root# cat /sys/kernel/mm/transparent_hugepage/enabled</code> shows <code>[never]</code> (that VM).</td>
+<td><code>oracle$ sudo grubby --update-kernel=ALL --args="transparent_hugepage=never"</code> then reboot.</td>
+<td><code>oracle$ cat /sys/kernel/mm/transparent_hugepage/enabled</code> shows <code>[never]</code> (that VM).</td>
 </tr>
 <tr>
 <td><code>chronyc tracking</code> shows "Leap status: Not synchronised"</td>
 <td>No NTP server is reachable.</td>
-<td>Check the VM can reach the internet (above), or add <code>server 192.168.200.1 iburst</code> to <code>/etc/chrony.conf</code> if the host serves NTP. Then <code>systemctl restart chronyd</code>.</td>
-<td><code>root# chronyc sources</code> shows a <code>^*</code> line (both VMs).</td>
+<td>Check the VM can reach the internet (above), or add <code>server 192.168.200.1 iburst</code> to <code>/etc/chrony.conf</code> if the host serves NTP. Then <code>sudo systemctl restart chronyd</code>.</td>
+<td><code>oracle$ chronyc sources</code> shows a <code>^*</code> line (both VMs).</td>
 </tr>
 <tr>
-<td><code>su - oracle -c 'ulimit -l'</code> is below 16896000</td>
+<td><code>sudo</code> says "oracle is not in the sudoers file. This incident will be reported."</td>
+<td><code>oracle</code> isn't in the <code>wheel</code> group (How-To 2.5 step 1 was skipped or ran before the guide added <code>usermod</code>), or the login session started before <code>oracle</code> joined <code>wheel</code>.</td>
+<td>Log in as <code>root</code> (<code>host$ ssh root@prod.dg.lab</code>, or the VM that reported the error), run <code>root# usermod -aG wheel oracle</code>, then log out of every <code>oracle</code> session and log in again.</td>
+<td><code>oracle$ id -nG</code> lists <code>wheel</code>, and <code>oracle$ sudo whoami</code> prints <code>root</code> (that VM).</td>
+</tr>
+<tr>
+<td><code>sudo cat &gt;&gt; /etc/hosts &lt;&lt;'EOF'</code> (or <code>sudo echo ... &gt; file</code>) says "Permission denied"</td>
+<td>The shell opens the file named after <code>&gt;&gt;</code> or <code>&gt;</code> as <code>oracle</code>, before <code>sudo</code> runs. <code>sudo</code> raises only the command, not the redirection.</td>
+<td>Write through <code>tee</code>: <code>oracle$ sudo tee -a /etc/hosts &gt;/dev/null &lt;&lt;'EOF'</code> to append, or <code>sudo tee &lt;file&gt;</code> to overwrite (How-To 2.5 steps 2 and 3).</td>
+<td><code>oracle$ tail -3 /etc/hosts</code> shows the new lines (that VM).</td>
+</tr>
+<tr>
+<td>Tab doesn't complete options for <code>systemctl</code>, <code>dnf</code> or <code>firewall-cmd</code>, only file names</td>
+<td>The <code>bash-completion</code> package is missing, or the shell started before the package was installed.</td>
+<td><code>oracle$ sudo dnf -y install bash-completion</code> (How-To 2.5 step 1; 9.7 on obs), then log out and log in again.</td>
+<td><code>oracle$ rpm -q bash-completion</code> prints a version, and <code>systemctl st</code> + Tab offers <code>start</code>, <code>status</code> and <code>stop</code> (that VM).</td>
+</tr>
+<tr>
+<td><code>ulimit -l</code> as <code>oracle</code> is below 16896000</td>
 <td>The preinstall package's limits aren't applied (not installed, or you're in an old login session).</td>
 <td>Install the preinstall package (How-To 2.5 step 1), then log in again.</td>
-<td><code>root# su - oracle -c 'ulimit -l'</code> shows at least 16896000 (both VMs).</td>
+<td><code>oracle$ ulimit -l</code> shows at least 16896000 (both VMs).</td>
 </tr>
 </tbody>
 </table>
@@ -351,8 +402,8 @@ hour.)</p>
 <tr>
 <td><code>PRVE-10350</code> Current clock source is not set to the expected value [Expected = "tsc" ; Found = "kvm-clock"]</td>
 <td>The VM uses KVM's default clock source; Oracle's check expects the CPU's TSC.</td>
-<td>If <code>/sys/devices/system/clocksource/clocksource0/available_clocksource</code> lists <code>tsc</code>: <code>root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code>, reboot, and run the check again (How-To 3.5 on prod and prod2, 9.7 on obs). Run it on the server that reported it. If it doesn't, leave <code>kvm-clock</code>: the check is IGNORABLE.</td>
-<td><code>root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code>, then <code>oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp</code> passes (that server).</td>
+<td>If <code>/sys/devices/system/clocksource/clocksource0/available_clocksource</code> lists <code>tsc</code>: <code>oracle$ sudo grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"</code>, reboot, and run the check again (How-To 3.5 on prod and prod2, 9.7 on obs). Run it on the server that reported it. If it doesn't, leave <code>kvm-clock</code>: the check is IGNORABLE.</td>
+<td><code>oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource</code> shows <code>tsc</code>, then <code>oracle$ ./runInstaller -executePrereqs -silent -responseFile ~/db_swonly.rsp</code> passes (that server).</td>
 </tr>
 <tr>
 <td><code>[INS-13013]</code> / <code>[INS-13014]</code> target environment does not meet requirements</td>
@@ -375,7 +426,7 @@ hour.)</p>
 <tr>
 <td><code>ORA-27140: attach to post/wait facility failed</code> or permission errors when users other than <code>oracle</code> connect</td>
 <td><code>root.sh</code> wasn't run, so the <code>oracle</code> binary isn't setuid.</td>
-<td><code>root# /u01/app/oracle/product/26ai/dbhome_1/root.sh</code></td>
+<td><code>oracle$ sudo /u01/app/oracle/product/26ai/dbhome_1/root.sh</code></td>
 <td><code>oracle$ ls -l $ORACLE_HOME/bin/oracle</code> shows <code>-rwsr-s--x</code> (that server).</td>
 </tr>
 <tr>
@@ -387,7 +438,7 @@ hour.)</p>
 <tr>
 <td><code>/etc/oraInst.loc</code> missing; a later <code>opatch</code> or install can't find the inventory</td>
 <td><code>orainstRoot.sh</code> wasn't run.</td>
-<td><code>root# /u01/app/oraInventory/orainstRoot.sh</code></td>
+<td><code>oracle$ sudo /u01/app/oraInventory/orainstRoot.sh</code></td>
 <td><code>oracle$ cat /etc/oraInst.loc</code> shows <code>inventory_loc=/u01/app/oraInventory</code> (that server).</td>
 </tr>
 <tr>
@@ -419,8 +470,8 @@ hour.)</p>
 <tr>
 <td>Instance won't start: <code>ORA-27137: unable to allocate large pages to create a shared memory segment</code></td>
 <td><code>USE_LARGE_PAGES=ONLY</code> and not enough free HugePages, or <code>memlock</code> is too low.</td>
-<td>Set <code>vm.nr_hugepages</code> to (SGA in MB / 2) + 50, run <code>sysctl --system</code> (reboot if it doesn't reach the target), and check <code>memlock</code> (stage A).</td>
-<td><code>root# grep HugePages_Free /proc/meminfo</code> ≥ 8250 before startup; after startup, the alert log says 100% of the SGA is in large pages (prod).</td>
+<td>Set <code>vm.nr_hugepages</code> to (SGA in MB / 2) + 50, run <code>sudo sysctl --system</code> (reboot if it doesn't reach the target), and check <code>memlock</code> (stage A).</td>
+<td><code>oracle$ grep HugePages_Free /proc/meminfo</code> ≥ 8250 before startup; after startup, <code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> says 100% of the SGA is in large pages (prod).</td>
 </tr>
 <tr>
 <td><code>ORA-27102: out of memory</code> at startup</td>
@@ -491,7 +542,7 @@ hour.)</p>
 <td><code>select count(*) from v$standby_log</code> is 4 (that database).</td>
 </tr>
 <tr>
-<td>Standby alert log: "No standby redo logfiles of size N blocks available"</td>
+<td>Standby's alert log (prod2: <code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code>): "No standby redo logfiles of size N blocks available"</td>
 <td>Standby redo logs are missing or a different size from the online logs.</td>
 <td>Drop and re-add them at exactly the online log size (1 GB), with one more group than the online logs (How-To 5.3). Do it on <strong>both</strong> databases.</td>
 <td><code>select bytes/1024/1024 from v$standby_log</code> all 1024 on both; <code>v$log</code> also 1024.</td>
@@ -499,7 +550,7 @@ hour.)</p>
 <tr>
 <td><code>TNS-12541: no listener</code> / <code>ORA-12541: Cannot connect. No listener at host ... port 1521</code> (often right after a VM restart or snapshot revert)</td>
 <td>The listener isn't started on the target server (it doesn't start at boot in this lab), or port 1521 is blocked.</td>
-<td><code>oracle$ lsnrctl start</code> on the target; <code>root# firewall-cmd --permanent --add-port=1521/tcp &amp;&amp; firewall-cmd --reload</code>.</td>
+<td><code>oracle$ lsnrctl start</code> on the target; <code>oracle$ sudo firewall-cmd --permanent --add-port=1521/tcp &amp;&amp; sudo firewall-cmd --reload</code>.</td>
 <td><code>oracle$ tnsping PRODDB_STBY</code> returns OK (from the <strong>other</strong> server).</td>
 </tr>
 <tr>
@@ -518,7 +569,7 @@ hour.)</p>
 <td><code>ORA-12545</code> / <code>TNS-12545</code> target host or object does not exist</td>
 <td>The hostname in <code>tnsnames.ora</code> doesn't resolve on this server.</td>
 <td>Add both hosts to <code>/etc/hosts</code> (How-To 2.5 step 2).</td>
-<td><code>root# getent hosts prod.dg.lab prod2.dg.lab</code> (both servers).</td>
+<td><code>oracle$ getent hosts prod.dg.lab prod2.dg.lab</code> (both servers).</td>
 </tr>
 <tr>
 <td><code>ORA-12514: listener does not currently know of service</code></td>
@@ -542,7 +593,7 @@ hour.)</p>
 <td><code>TNS-12542: address already in use</code> on <code>lsnrctl start</code></td>
 <td>A listener is already running on 1521 (possibly from another home).</td>
 <td><code>oracle$ lsnrctl status</code> to see which; stop the old one.</td>
-<td><code>root# ss -ltnp</code> shows one <code>tnslsnr</code> on 1521 (that server).</td>
+<td><code>oracle$ sudo ss -ltnp</code> shows one <code>tnslsnr</code> on 1521 (that server).</td>
 </tr>
 <tr>
 <td><code>ORA-01017: invalid username/password</code> for <code>sys@PRODDB as sysdba</code> from prod2</td>
@@ -555,7 +606,8 @@ hour.)</p>
 <hr />
 <h2 id="e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</h2>
 <p>Find the <strong>first</strong> error: <code>oracle$ grep -nE 'RMAN-|ORA-' /home/oracle/dup_proddb_stby.log | head</code>
-(prod2), then read prod2's alert log at the same time.</p>
+(prod2), then read prod2's alert log at the same time:
+<code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code>.</p>
 <table>
 <thead>
 <tr>
@@ -569,7 +621,7 @@ hour.)</p>
 <tr>
 <td><code>tmux new -s dup</code> on prod2: "-bash: tmux: command not found"</td>
 <td><code>tmux</code> was installed only on prod (for DBCA). Older copies of the guide installed it in section 4.1 on prod only.</td>
-<td><code>root# dnf -y install tmux</code> on prod2 (How-To 2.5 installs it on both servers).</td>
+<td><code>oracle$ sudo dnf -y install tmux</code> on prod2 (How-To 2.5 installs it on both servers).</td>
 <td><code>oracle$ tmux -V</code> prints a version (prod2).</td>
 </tr>
 <tr>
@@ -594,7 +646,7 @@ hour.)</p>
 <td><code>ORA-27137</code> when RMAN restarts the auxiliary</td>
 <td>The standby inherits <code>USE_LARGE_PAGES=ONLY</code>, and prod2 has no (or too few) HugePages.</td>
 <td>Configure HugePages on prod2 (How-To 2.5 step 3).</td>
-<td><code>root# grep HugePages_Free /proc/meminfo</code> ≥ 8250 with no instance running (prod2).</td>
+<td><code>oracle$ grep HugePages_Free /proc/meminfo</code> ≥ 8250 with no instance running (prod2).</td>
 </tr>
 <tr>
 <td><code>ORA-00205: error in identifying control file</code> / <code>ORA-27040: file create error</code></td>
@@ -611,19 +663,19 @@ hour.)</p>
 <tr>
 <td><code>ORA-09925: Unable to create audit trail file</code></td>
 <td>The audit directory doesn't exist.</td>
-<td><code>oracle$ mkdir -p /u01/app/oracle/admin/proddb_stby/adump</code></td>
+<td><code>oracle$ mkdir -p $ORACLE_BASE/admin/proddb_stby/adump</code></td>
 <td><code>ls -ld</code> shows it, owned by <code>oracle</code> (prod2).</td>
 </tr>
 <tr>
 <td><code>ORA-01261: Parameter db_recovery_file_dest destination string cannot be translated</code></td>
 <td><code>/u03/fra</code> is missing or not writable on prod2.</td>
-<td><code>root# mkdir -p /u03/fra &amp;&amp; chown oracle:oinstall /u03/fra</code></td>
+<td><code>oracle$ sudo mkdir -p /u03/fra &amp;&amp; sudo chown oracle:oinstall /u03/fra</code></td>
 <td><code>oracle$ touch /u03/fra/x &amp;&amp; rm /u03/fra/x</code> (prod2).</td>
 </tr>
 <tr>
 <td><code>ORA-19504</code> / <code>ORA-27040</code> failed to create file under <code>/u02/oradata</code></td>
 <td>Permissions on <code>/u02/oradata</code>, or the disk is full.</td>
-<td><code>root# chown -R oracle:oinstall /u02</code>; check <code>df -h /u02/oradata</code>.</td>
+<td><code>oracle$ sudo chown -R oracle:oinstall /u02</code>; check <code>df -h /u02/oradata</code>.</td>
 <td><code>oracle$ touch /u02/oradata/x &amp;&amp; rm /u02/oradata/x</code> (prod2).</td>
 </tr>
 <tr>
@@ -786,7 +838,7 @@ hour.)</p>
 <td>Destination error <code>ORA-03113</code> / <code>ORA-03135</code>, coming and going</td>
 <td>The network drops idle connections.</td>
 <td>Add <code>SQLNET.EXPIRE_TIME = 10</code> to <code>sqlnet.ora</code> on both servers.</td>
-<td>No new <code>ORA-03135</code> in the primary's alert log.</td>
+<td>No new <code>ORA-03135</code> in the primary's alert log (<code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> on prod, or <code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code> on prod2 after a switchover).</td>
 </tr>
 <tr>
 <td>SCN test (How-To 8.3): <code>CURRENT_SCN</code> on prod2 is lower than the number noted on prod</td>
@@ -803,7 +855,7 @@ hour.)</p>
 <tr>
 <td><code>ORA-16766: Redo Apply is stopped</code></td>
 <td>Apply stopped because of an error, or was left <code>APPLY-OFF</code>.</td>
-<td>Read the standby alert log for the error that stopped <code>MRP0</code>, fix it, then <code>DGMGRL&gt; edit database proddb_stby set state='APPLY-ON';</code></td>
+<td>Read the standby's alert log (<code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code> on prod2, or <code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> on prod after a switchover) for the error that stopped <code>MRP0</code>, fix it, then <code>DGMGRL&gt; edit database proddb_stby set state='APPLY-ON';</code></td>
 <td><code>v$dataguard_process</code> shows <code>MRP0</code> <code>APPLYING_LOG</code> or <code>WAIT_FOR_LOG</code> (standby).</td>
 </tr>
 <tr>
@@ -837,7 +889,7 @@ hour.)</p>
 <td><code>gap_status</code> is <code>NO GAP</code> (primary); apply lag about 0 (standby).</td>
 </tr>
 <tr>
-<td>Standby alert log: <code>ORA-16401: archive log rejected by Remote File Server (RFS)</code></td>
+<td>Standby's alert log (prod2: <code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code>): <code>ORA-16401: archive log rejected by Remote File Server (RFS)</code></td>
 <td>Usually harmless: the standby already has that log (often after a gap was resolved).</td>
 <td>None if the lag is 0.</td>
 <td><code>DGMGRL&gt; show database proddb_stby;</code> shows <code>SUCCESS</code>.</td>
@@ -987,7 +1039,7 @@ hour.)</p>
 <tr>
 <td>Lag warnings after the host suspended or paused a VM</td>
 <td>The paused VM's clock and connections stalled.</td>
-<td>Wait for transport to reconnect. If the clock drifted, <code>root# chronyc makestep</code> on that VM.</td>
+<td>Wait for transport to reconnect. If the clock drifted, <code>oracle$ sudo chronyc makestep</code> on that VM.</td>
 <td><code>chronyc tracking</code> is normal; <code>show configuration</code> is <code>SUCCESS</code>.</td>
 </tr>
 <tr>
@@ -1006,7 +1058,7 @@ hour.)</p>
 <td>Snapshot of running databases needs instance recovery after revert</td>
 <td>The snapshot was taken while the databases were open (crash-consistent only).</td>
 <td>Take snapshots with the databases shut down (standby first, then primary).</td>
-<td>The alert log after revert shows a normal startup, no crash recovery.</td>
+<td>After revert, each alert log (<code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> on prod, <code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code> on prod2) shows a normal startup, no crash recovery.</td>
 </tr>
 </tbody>
 </table>

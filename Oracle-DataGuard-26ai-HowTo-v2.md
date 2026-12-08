@@ -21,8 +21,10 @@ along the way.
 
 **Who it's for.** You don't need to know Data Guard, database replication
 or Oracle Real Application Clusters (RAC) already. You should be
-comfortable with SQL and the Linux command line. You need root on the two
-VMs, which you create, and `sudo` on the KVM host for a few steps. If
+comfortable with SQL and the Linux command line. You need the root password of the
+two VMs, which you create, for the first login only. After that, the
+`oracle` user runs administration commands with `sudo`. You also need
+`sudo` on the KVM host for a few steps. If
 you're new to Oracle Database itself, read
 [Oracle Database basics](#oracle-database-basics) first. Experienced DBAs
 can skip it. Every term the guide uses is defined in the
@@ -41,7 +43,7 @@ power. Two goals describe how well you're protected:
 | Term | Meaning |
 | --- | --- |
 | **High availability (HA)** | Keeping the database running through *local* failures, such as one server or one disk failing, with little or no interruption. |
-| **Disaster recovery (DR)** | Getting the database running again after losing a *whole site* or all of its storage, usually from a copy somewhere else. |
+| **Disaster recovery (DR)** | Getting the database running again after losing a *whole site* or all of its storage, usually from an offsite copy. |
 | **Recovery point objective (RPO)** | How much recent data you can afford to lose, measured in time. An RPO of zero means no committed transaction may ever be lost. |
 | **Recovery time objective (RTO)** | How long the database may be unavailable before it's running again. |
 
@@ -58,12 +60,11 @@ kinds, and Data Guard uses the first:
 | Kind | How it works | Result |
 | --- | --- | --- |
 | **Physical replication** | Copies the low-level change records the database already writes, and replays them against the copy's data blocks. | An identical, block-for-block copy of the whole database. |
-| **Logical replication** | Reads the changes and turns them back into SQL statements (`INSERT`, `UPDATE`, `DELETE`) that run on a separate, fully open database. | Two different databases holding the same rows. They can differ in version, platform or even vendor. |
+| **Logical replication** | Reads the changes and turns them back into SQL statements (`INSERT`, `UPDATE`, `DELETE`) that run on a separate, fully open database. | Two different databases holding the same rows. They can differ in version, platform or vendor. |
 
 ### Oracle Database basics
 
-Data Guard is built from ordinary Oracle Database parts. These are the
-ones this guide relies on.
+Data Guard is built from standard Oracle Database components.
 
 **Instance and database.** An Oracle *database* is a set of files on disk.
 An *instance* is the memory and background processes that open and use
@@ -78,7 +79,7 @@ those files. The instance's shared memory is the **System Global Area
 | **Datafiles** | The data itself: tables, indexes, and everything else. |
 | **Control file** | The database's own map: its name and unique ID (**DBID**), where every datafile and log file is, and the history of the logs. |
 | **Online redo logs** | The change journal described below. |
-| **Server parameter file (spfile)** | The instance's settings (initialization parameters), such as memory sizes and file locations. A plain-text version is called a **pfile**. |
+| **Server parameter file (spfile)** | The instance's settings (initialization parameters), such as memory sizes and file locations. The spfile is a binary file. A plain-text version is called a **pfile**. |
 | **Password file** | The passwords of administrative users such as `SYS`. Used when an administrator, or another database, connects over the network. |
 
 **Redo: how Oracle records every change.** Before a change is saved in a
@@ -216,7 +217,7 @@ It holds the same rows as the primary but isn't a block-for-block copy.
   way; it needs Active Data Guard.
 - **Leaving data out.** SQL Apply can skip chosen schemas or tables.
 
-**Why it's rarely used for disaster recovery:**
+**Why a logical standby is rarely used for disaster recovery:**
 
 - **Not everything is supported.** Some data types, storage options and
   PL/SQL calls can't be replicated. Data types added after Oracle Database
@@ -235,9 +236,8 @@ It holds the same rows as the primary but isn't a block-for-block copy.
 Logical standby is still fully documented in 26ai (*Data Guard Concepts
 and Administration*) and isn't deprecated. For disaster recovery,
 reporting on the same data and most other needs, Oracle steers you to a
-physical standby, with Active Data Guard if you want to query it. Use a
-logical standby, or more often a transient one, when you need what's
-listed above.
+physical standby, with Active Data Guard if you want to query the
+standby.
 
 Oracle AI Database 26ai is delivered as Release Updates (RUs) numbered
 23.26.x. This guide follows the **Oracle AI Database 26ai documentation**
@@ -314,7 +314,7 @@ The alternatives fall into four groups:
 | **Clustering** | Several servers run the *same* database on shared storage | Oracle RAC, RAC One Node |
 | **Logical replication** | Reads changes from the redo logs and replays them as SQL on another database | Oracle GoldenGate, Quest SharePlex |
 | **Physical standby without Data Guard** | Ships archived logs and applies them to a standby copy | A manual (scripted) standby |
-| **Backup and managed services** | Restore from backup, or let a cloud provider run the standby | RMAN, Zero Data Loss Recovery Appliance, cloud-managed databases |
+| **Managed services** | Let a cloud provider run the standby | Cloud-managed databases |
 
 #### Oracle Real Application Clusters (RAC)
 
@@ -405,28 +405,11 @@ before Data Guard, and it's still allowed with Standard Edition 2.
 | | Easy to break silently (a failed copy job, a full disk) and to discover only during a disaster. |
 | | No broker, no reinstate. After a failover, the old primary must be rebuilt. |
 
-#### RMAN backups (and the Zero Data Loss Recovery Appliance)
-
-Regular RMAN backups to disk, tape or object storage, restored when
-needed. Oracle's **Zero Data Loss Recovery Appliance** (ZDLRA) adds
-real-time redo transport to the backup appliance, so backups lose almost
-no data.
-
-| Advantages | Disadvantages |
-| --- | --- |
-| **Needed anyway:** the only option here that protects against logical errors, by restoring to a point in time. | Recovery takes hours for a large database: restore, then roll forward. |
-| Included with every edition. Cheap storage. | Data loss up to the last backed-up archived log (except with ZDLRA). |
-| ZDLRA gives near-zero data loss and validated backups. | ZDLRA is a costly engineered system. |
-
-**Best for:** every database, as the base layer. Data Guard and the other
-options reduce recovery time; backups protect against mistakes.
-
 #### Cloud-managed options
 
 Cloud databases with built-in standby or replication: for example
-**Oracle Autonomous Database with Autonomous Data Guard**, **Oracle Base
-Database Service with managed Data Guard**, and **Amazon RDS for Oracle
-Multi-AZ** (synchronous replication with automatic failover).
+**Oracle Autonomous Database with Autonomous Data Guard** and **Oracle
+Base Database Service with managed Data Guard**.
 
 | Advantages | Disadvantages |
 | --- | --- |
@@ -446,7 +429,6 @@ Multi-AZ** (synchronous replication with automatic failover).
 | **Oracle GoldenGate** | Yes | No (async) | Minutes (app switch) | Yes, read-write | Yes | Separate, source and target |
 | **Quest SharePlex** | Yes | No (async) | Minutes (app switch) | Yes, read-write | Yes | Separate (Quest) |
 | **Manual standby** | Yes | No | Tens of minutes or more | No | No | SE2 or EE on both servers |
-| **RMAN backups** | Yes (backup) | No (except ZDLRA) | Hours | No | n/a | Included |
 | **Cloud-managed** | Yes | Depends on service | Minutes | Depends on service | No | Provider pricing |
 
 ### Choosing between Data Guard and the alternatives
@@ -512,8 +494,8 @@ Each command block is labelled with where it runs and as whom:
 | Prompt | Runs on | As |
 | --- | --- | --- |
 | `host$` | The Ubuntu KVM host (your workstation or hypervisor) | your user |
-| `root#` | The named VM (`prod` or `prod2`) | `root` |
-| `oracle$` | The named VM (`prod` or `prod2`) | `oracle` |
+| `root#` | The named VM, only in the first OS step (2.5 step 1, and the matching obs step in 9.7), before the `oracle` user exists | `root` |
+| `oracle$` | The named VM (`prod`, `prod2` or `obs`) | `oracle`; commands that need root privileges start with `sudo` |
 | `sqlplus ... <<'EOF'` | The named database, from the `oracle` shell (see below) | `SYS` |
 | `dgmgrl ... <<EOF` | Either server, connected to the broker | `SYS` |
 | `rman ... <<'EOF'` | The named server, connected to its database | `SYS` |
@@ -522,8 +504,18 @@ Running a correct command on the wrong server is one of the most common
 lab mistakes — check the label before you paste.
 
 Each box holds commands for **one user** only: `host$`, `root#` or
-`oracle$`. When a step needs both `root` and `oracle`, it uses separate
-boxes, so a Copy never pastes a command into the wrong user's shell.
+`oracle$`, so a Copy never pastes a command into the wrong user's shell.
+On the VMs, `root#` appears only in the first OS step (2.5 step 1, and
+the matching obs step in 9.7), because the `oracle` user doesn't exist
+before that step. That step adds `oracle` to the `wheel` group. From then
+on, every VM command runs as `oracle`, and commands that need root
+privileges start with `sudo`.
+
+*Why `sudo` instead of a `root` login:* each privileged command is marked
+by `sudo` in the box, so you can see which commands change the system.
+You need only one login on each VM, and `sudo` writes every command to
+the system journal (`journalctl _COMM=sudo`), with the time and the user
+who ran the command.
 
 **SQL\*Plus runs as a here-document.** Every SQL box is a single
 `oracle$` command that feeds the statements to SQL\*Plus and exits when
@@ -677,10 +669,10 @@ Verify (both servers):
 On **prod** and **prod2**:
 
 ```bash
-root# cat /etc/oracle-release                  # Oracle Linux Server release 9.x
-root# uname -r                                 # ...el9uek... = UEK kernel
-root# nproc; free -g; swapon --show            # 8 CPUs, ~32 GB RAM, 16 GB swap
-root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the sizes above
+oracle$ cat /etc/oracle-release                  # Oracle Linux Server release 9.x
+oracle$ uname -r                                 # ...el9uek... = UEK kernel
+oracle$ nproc; free -g; swapon --show            # 8 CPUs, ~32 GB RAM, 16 GB swap
+oracle$ df -h /u01 /u02/oradata /u03/fra         # all three mounted with the sizes above
 ```
 
 ### 1.3 Operating system configuration (both servers)
@@ -688,6 +680,8 @@ root# df -h /u01 /u02/oradata /u03/fra         # all three mounted with the size
 | Requirement | How | Why |
 | --- | --- | --- |
 | Oracle preinstall package | `dnf install oracle-ai-database-preinstall-26ai` (the 26ai name in the Installation Guide for Linux, for Oracle Linux 8, 9 and 10) | Creates the `oracle` user and its groups and sets kernel parameters and shell limits. Doing this by hand is where subtle differences between the two servers creep in. |
+| `oracle` in the `wheel` group | `usermod -aG wheel oracle` (section 2.5, step 1) | On Oracle Linux, `/etc/sudoers` lets members of `wheel` run any command with `sudo`. The `oracle` user then does all the administration, and `sudo` logs each privileged command. |
+| `bash-completion` package | `dnf install bash-completion` when the package is missing | Tab completes commands, options and file names, for example for `systemctl`, `dnf` and `firewall-cmd`. A minimal install doesn't always include the package. |
 | Same `oracle` UID/GID on both | Check `id oracle` on both servers | Keeps file ownership the same if you ever copy files or share storage between them. |
 | Name resolution | `/etc/hosts` on both servers lists both servers' FQDN and short name | Redo transport and the broker connect by hostname. If DNS is missing or wrong, you get `ORA-12154`/`ORA-12545`, and the error appears on only one side. |
 | Fixed hostname | `hostnamectl set-hostname prod.dg.lab` (and `prod2.dg.lab` on the standby) | The listener and the database record the hostname. If it changes, static registration breaks. |
@@ -711,15 +705,16 @@ Verify (both servers):
 On **prod** and **prod2**:
 
 ```bash
-root# id oracle                                         # same uid/gid on both
-root# getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
-root# ping -c2 prod2.dg.lab                             # run on prod; reverse on prod2
-root# chronyc tracking | grep -E 'Leap|System time'     # Leap status: Normal
-root# firewall-cmd --list-ports                         # contains 1521/tcp
-root# grep -i huge /proc/meminfo                        # HugePages_Total: 8250
-root# cat /sys/kernel/mm/transparent_hugepage/enabled   # [never]
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
-root# getenforce
+oracle$ id                                                # same uid/gid on both; groups include wheel
+oracle$ rpm -q bash-completion                           # bash-completion-<version>
+oracle$ getent hosts prod.dg.lab prod2.dg.lab             # both resolve to .11 / .12
+oracle$ ping -c2 prod2.dg.lab                             # run on prod; reverse on prod2
+oracle$ chronyc tracking | grep -E 'Leap|System time'     # Leap status: Normal
+oracle$ sudo firewall-cmd --list-ports                    # contains 1521/tcp
+oracle$ grep -i huge /proc/meminfo                        # HugePages_Total: 8250
+oracle$ cat /sys/kernel/mm/transparent_hugepage/enabled   # [never]
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
+oracle$ getenforce
 ```
 
 ### 1.4 Oracle software (both servers)
@@ -780,11 +775,6 @@ production data.
   database, even if it's never opened. It needs the same edition, license
   metric and options as the primary. There's no "license it only after a
   failover" arrangement for Data Guard.
-- **The "10-day rule" doesn't cover Data Guard.** That rule lets an
-  unlicensed server run the database for up to 10 separate days a year, but
-  only in a **failover cluster with shared storage**, where the second node
-  runs the database only after the first one fails. Data Guard standbys,
-  scripted (manual) standbys and storage mirroring don't qualify.
 - **License the standby at its own size.** Processor licenses are counted
   on the standby server's cores, so a smaller standby needs fewer licenses,
   at the cost of running slower after a role change. On virtual machines,
@@ -809,11 +799,6 @@ production data.
 - **Flashback Database** and **Diagnostics/Tuning Packs** follow your
   normal Enterprise Edition entitlements. In a lab, set
   `CONTROL_MANAGEMENT_PACK_ACCESS` to match what you're licensed for.
-- **Ways to lower the cost of DR:** a smaller, fully licensed standby; a
-  failover cluster that can use the 10-day rule (one site only, shared
-  storage); backups with a tested restore plan (no standby licenses, but
-  hours to recover); or a cloud service whose price includes the database
-  license and standby.
 - **This lab:** building it on your own machines to learn is covered by
   Oracle's developer (OTN) license, which allows non-production
   development, testing and prototyping. The rules above apply once a
@@ -824,8 +809,8 @@ production data.
 | Tool | Runs on | What it's for |
 | --- | --- | --- |
 | `virt-install`, `virsh` | host | Create, start, stop, snapshot and inspect the VMs and the libvirt network. |
-| `dnf` | VMs (`root`) | Install the preinstall package and OS updates. |
-| `hostnamectl`, `chronyc`, `firewall-cmd`, `sysctl` | VMs (`root`) | Set the hostname, time sync, firewall ports and kernel/HugePages settings. |
+| `dnf` | VMs (`oracle` with `sudo`) | Install the preinstall package and OS updates. |
+| `hostnamectl`, `chronyc`, `firewall-cmd`, `sysctl` | VMs (`oracle` with `sudo`) | Set the hostname, time sync, firewall ports and kernel/HugePages settings. |
 | `runInstaller` | VMs (`oracle`) | Install the 26ai database software (software-only). |
 | `opatch` | VMs (`oracle`) | Confirm both homes have the same RU and patches. |
 | `dbca` | prod (`oracle`) | Create the primary database `proddb`. |
@@ -1223,13 +1208,22 @@ host$ ssh root@prod2.dg.lab hostname           # prod2.dg.lab
 Run **every** step in this section on **prod and on prod2**. Steps that
 differ between the two servers say so.
 
-**Step 1: update the OS and install the Oracle preinstall package.**
+**Step 1: update the OS, install the Oracle preinstall package and
+`bash-completion`, and give `oracle` `sudo` rights.** This is the only
+step on prod and prod2 that runs as `root`: the `oracle` user doesn't
+exist until the preinstall package creates the user. Log in from the KVM
+host with `ssh root@prod.dg.lab` and `ssh root@prod2.dg.lab`, using the
+root password from the kickstart (section 2.3).
 
 On **prod** and **prod2**:
 
 ```bash
 root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
+root# usermod -aG wheel oracle
+root# id -nG oracle                            # includes wheel
+root# passwd oracle                            # set the oracle OS password; sudo asks for this password
 root# reboot
 ```
 
@@ -1239,7 +1233,35 @@ parameters and the `nofile`/`nproc`/`memlock` limits. Updating first means
 both servers run the same UEK kernel and package versions. The reboot
 loads the new kernel. `tmux` keeps long jobs (DBCA in section 4, the
 RMAN duplicate in section 6) running if your SSH session drops. Both
-servers need it, because the duplicate runs on prod2.
+servers need `tmux`, because the duplicate runs on prod2.
+
+*Why `bash-completion`:* Tab then completes commands, options and file
+names, for example for `systemctl`, `dnf` and `firewall-cmd`. A minimal
+install may already include the package. `rpm -q` checks first, so `dnf`
+runs only when the package is missing. Completion works in each new login
+shell.
+
+*Why `wheel`:* on Oracle Linux, `/etc/sudoers` lets members of the
+`wheel` group run any command with `sudo`, after typing their own
+password. From here on, log in to the VMs as `oracle` only, and start
+each command that needs root privileges with `sudo`. The reboot ends the
+`root` session; the next `oracle` login picks up the new group.
+
+After the reboot, log in as `oracle`:
+
+On the **KVM host**:
+
+```bash
+host$ ssh oracle@prod.dg.lab                   # and ssh oracle@prod2.dg.lab in a second terminal
+```
+
+Check that `sudo` works:
+
+On **prod** and **prod2**:
+
+```bash
+oracle$ sudo whoami                            # asks for the oracle password, then prints root
+```
 
 **Optional: install extra tools.** None of these is needed for Data Guard.
 Install them if you want a more comfortable working environment:
@@ -1247,9 +1269,9 @@ Install them if you want a more comfortable working environment:
 On **prod** and **prod2**:
 
 ```bash
-root# dnf -y groupinstall base-x
-root# dnf -y install bash-completion mlocate oracle-epel-release-el9
-root# updatedb                                 # build the locate database once
+oracle$ sudo dnf -y groupinstall base-x
+oracle$ sudo dnf -y install mlocate oracle-epel-release-el9
+oracle$ sudo updatedb                            # build the locate database once
 ```
 
 *Why:*
@@ -1259,9 +1281,6 @@ root# updatedb                                 # build the locate database once
   on the VM and display them on your desktop over `ssh -X oracle@prod`.
   This guide uses silent installs, so you don't need X, but it's useful
   for exploring. It's a large group and adds a few hundred MB.
-- **`bash-completion`** completes commands, options and file names when
-  you press Tab, for example for `systemctl` and `dnf`. It works in new
-  login shells.
 - **`mlocate`** gives you `locate`, a fast way to find files such as
   `alert_proddb.log` or `tnsnames.ora`. `updatedb` builds its index; after
   that a daily timer keeps it up to date.
@@ -1276,11 +1295,17 @@ root# updatedb                                 # build the locate database once
 On **prod** and **prod2**:
 
 ```bash
-root# cat >> /etc/hosts <<'EOF2'
+oracle$ sudo tee -a /etc/hosts >/dev/null <<'EOF2'
 192.168.200.11  prod.dg.lab   prod
 192.168.200.12  prod2.dg.lab  prod2
 EOF2
 ```
+
+*Why `sudo tee` and not `sudo cat >>`:* the shell opens the file named
+after `>>` before `sudo` runs, as `oracle`, so `sudo cat >> /etc/hosts`
+fails with "Permission denied". `tee` runs under `sudo` and opens the
+file as root. `-a` appends instead of overwriting, and `>/dev/null`
+hides the copy of the lines that `tee` also prints.
 
 *Why:* libvirt's DNS already resolves these names, but `/etc/hosts` keeps
 resolution working even if the `dglab` network or its `dnsmasq` is
@@ -1291,12 +1316,12 @@ restarted. You don't want a name lookup failure to stop redo transport.
 On **prod** and **prod2**:
 
 ```bash
-root# cat > /etc/sysctl.d/99-oracle-hugepages.conf <<'EOF2'
+oracle$ sudo tee /etc/sysctl.d/99-oracle-hugepages.conf >/dev/null <<'EOF2'
 # 16 GB SGA / 2 MB pages = 8192, plus headroom
 vm.nr_hugepages = 8250
 EOF2
-root# sysctl --system
-root# grep HugePages_Total /proc/meminfo       # 8250; if lower, reboot so the pages are allocated at boot
+oracle$ sudo sysctl --system
+oracle$ grep HugePages_Total /proc/meminfo       # 8250; if lower, reboot so the pages are allocated at boot
 ```
 
 *Why:* a 16 GB SGA in 4 KB pages needs millions of page-table entries for
@@ -1309,10 +1334,9 @@ too fragmented to find enough free 2 MB blocks, and a reboot fixes it.
 On **prod** and **prod2**:
 
 ```bash
-root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
-root# chown -R oracle:oinstall /u01 /u02 /u03
-root# chmod -R 775 /u01 /u02 /u03
-root# passwd oracle                            # set the oracle OS password
+oracle$ sudo mkdir -p /u01/app/oracle /u01/app/oraInventory /u02/oradata /u03/fra
+oracle$ sudo chown -R oracle:oinstall /u01 /u02 /u03
+oracle$ sudo chmod -R 775 /u01 /u02 /u03
 ```
 
 *Why:* the installer, DBCA and RMAN duplicate all expect these paths to
@@ -1408,22 +1432,24 @@ result before you continue to section 3.
 On **prod** and **prod2**:
 
 ```bash
-root# hostname -f                                         # prod.dg.lab / prod2.dg.lab
-root# ip -4 -br addr                                      # 192.168.200.11 / .12
-root# getent hosts prod.dg.lab prod2.dg.lab               # both resolve
-root# ping -c2 prod2.dg.lab                               # on prod (use prod.dg.lab on prod2)
-root# df -h /u01 /u02/oradata /u03/fra                    # ~50 / ~100 / ~100 GB
-root# swapon --show                                       # 16G
-root# id oracle                                           # same uid/gid on both servers
-root# su - oracle -c 'ulimit -l'                          # memlock >= 16896000 KB (large enough for the 16 GB SGA)
-root# grep -E 'HugePages_(Total|Free)' /proc/meminfo      # Total 8250, Free 8250 (no database yet)
-root# cat /sys/kernel/mm/transparent_hugepage/enabled     # [never]
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
-root# chronyc tracking | grep -E 'Leap status'            # Normal
-root# firewall-cmd --list-ports                           # 1521/tcp
-root# getenforce                                          # Enforcing (same on both)
-root# ls -ld /u01/app/oracle /u02/oradata /u03/fra        # owned by oracle:oinstall
-root# su - oracle -c 'echo $ORACLE_SID'                   # proddb / proddb_stby
+oracle$ hostname -f                                         # prod.dg.lab / prod2.dg.lab
+oracle$ ip -4 -br addr                                      # 192.168.200.11 / .12
+oracle$ getent hosts prod.dg.lab prod2.dg.lab               # both resolve
+oracle$ ping -c2 prod2.dg.lab                               # on prod (use prod.dg.lab on prod2)
+oracle$ df -h /u01 /u02/oradata /u03/fra                    # ~50 / ~100 / ~100 GB
+oracle$ swapon --show                                       # 16G
+oracle$ id                                                  # same uid/gid on both servers; groups include wheel
+oracle$ sudo whoami                                         # root
+oracle$ rpm -q bash-completion                              # bash-completion-<version>
+oracle$ ulimit -l                                           # memlock >= 16896000 KB (large enough for the 16 GB SGA)
+oracle$ grep -E 'HugePages_(Total|Free)' /proc/meminfo      # Total 8250, Free 8250 (no database yet)
+oracle$ cat /sys/kernel/mm/transparent_hugepage/enabled     # [never]
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # tsc
+oracle$ chronyc tracking | grep -E 'Leap status'            # Normal
+oracle$ sudo firewall-cmd --list-ports                      # 1521/tcp
+oracle$ getenforce                                          # Enforcing (same on both)
+oracle$ ls -ld /u01/app/oracle /u02/oradata /u03/fra        # owned by oracle:oinstall
+oracle$ echo $ORACLE_SID                                    # proddb / proddb_stby
 ```
 
 **Why check `memlock`:** if the `oracle` user can't lock at least the size
@@ -1663,7 +1689,7 @@ needed.
 On **prod** and **prod2**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
 ```
 
 If it shows `tsc`, go straight to the prerequisite checks below. If it
@@ -1673,9 +1699,9 @@ kernel command line. Fix it on **each server that shows `kvm-clock`**:
 On **prod** and **prod2**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
-root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"
-root# reboot
+oracle$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
+oracle$ sudo grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"
+oracle$ sudo reboot
 ```
 
 After the reboot, verify on the same server:
@@ -1683,9 +1709,9 @@ After the reboot, verify on the same server:
 On **prod** and **prod2**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
-root# grubby --info=DEFAULT | grep args                                   # includes clocksource=tsc tsc=reliable
-root# dmesg | grep -i 'clocksource\|tsc'                                  # "Switched to clocksource tsc"; no "Marking TSC unstable"
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ sudo grubby --info=DEFAULT | grep args                              # includes clocksource=tsc tsc=reliable
+oracle$ sudo dmesg | grep -i 'clocksource\|tsc'                             # "Switched to clocksource tsc"; no "Marking TSC unstable"
 ```
 
 **Why:** KVM guests use the `kvm-clock` clock source by default. The
@@ -1719,7 +1745,7 @@ failures and where they're fixed:
 | --- | --- |
 | Kernel parameter / resource limit | The preinstall package isn't installed, or you haven't rebooted since installing it (section 2.5, step 1). |
 | Swap size | `swapon --show` must show 16 GB (section 2.3, kickstart `logvol swap`). |
-| Missing package | `dnf -y install <package>` as `root`, then run the check again. |
+| Missing package | `sudo dnf -y install <package>`, then run the check again. |
 | Hostname / `/etc/hosts` | The hostname must resolve to the server's own 192.168.200.x address (section 2.5, step 2). |
 | Directory not writable | `/u01` ownership (section 2.5, step 4). |
 | `PRVE-10350` Current clock source: Expected `tsc`, Found `kvm-clock` | The clock-source check at the start of this section was skipped or the fix didn't take. Go back to it. |
@@ -1756,13 +1782,14 @@ only a warning: the install carries on. Don't delete the directory's
 contents to silence it.
 
 When the installer finishes, it lists the root scripts to run. Run them
-**as root, on the same server, in this order**:
+**with `sudo`, on the same server, in this order** (the scripts must
+run as root):
 
 On **prod** and **prod2**:
 
 ```bash
-root# /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
-root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+oracle$ sudo /u01/app/oraInventory/orainstRoot.sh     # only on the first Oracle install on this server
+oracle$ sudo /u01/app/oracle/product/26ai/dbhome_1/root.sh
 ```
 
 **Why apply the RU during install:** `-applyRU` patches the home before
@@ -2645,8 +2672,8 @@ On **prod2**:
 oracle$ tmux new -s dup                          # reattach later with: tmux attach -t dup
 ```
 
-If it says `tmux: command not found`, install it first, as `root` on
-prod2: `dnf -y install tmux`.
+If the shell says `tmux: command not found`, install `tmux` first on
+prod2: `sudo dnf -y install tmux`.
 
 On **prod2**, inside `tmux`:
 
@@ -4512,6 +4539,8 @@ On **obs**:
 ```bash
 root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
+root# usermod -aG wheel oracle
 root# cat >> /etc/hosts <<'EOF2'
 192.168.200.11  prod.dg.lab   prod
 192.168.200.12  prod2.dg.lab  prod2
@@ -4520,8 +4549,23 @@ EOF2
 root# mkdir -p /u01/app/oracle /u01/app/oraInventory /u01/stage
 root# chown -R oracle:oinstall /u01
 root# chmod -R 775 /u01
-root# passwd oracle                            # set the oracle OS password
+root# passwd oracle                            # set the oracle OS password; sudo asks for this password
 root# reboot
+```
+
+As on prod and prod2 (section 2.5, step 1), this is the only `root` box
+on obs. After the reboot, log in as `oracle` and check that `sudo` works:
+
+On the **KVM host**:
+
+```bash
+host$ ssh oracle@obs.dg.lab
+```
+
+On **obs**:
+
+```bash
+oracle$ sudo whoami                            # asks for the oracle password, then prints root
 ```
 
 On **obs**:
@@ -4586,7 +4630,7 @@ prod2 (section 3.5). Otherwise they fail with `PRVE-10350` (Expected
 On **obs**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
 ```
 
 If it shows `tsc`, go on to the prerequisite checks below. If it shows
@@ -4597,9 +4641,9 @@ Fix it:
 On **obs**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
-root# grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"
-root# reboot
+oracle$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource   # must include tsc
+oracle$ sudo grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"
+oracle$ sudo reboot
 ```
 
 After the reboot, verify:
@@ -4607,8 +4651,8 @@ After the reboot, verify:
 On **obs**:
 
 ```bash
-root# cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
-root# grubby --info=DEFAULT | grep args                                   # includes clocksource=tsc tsc=reliable
+oracle$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource     # tsc
+oracle$ sudo grubby --info=DEFAULT | grep args                              # includes clocksource=tsc tsc=reliable
 ```
 
 *Why:* the same check runs on obs as on the database servers, and it has
@@ -4642,8 +4686,8 @@ oracle$ ./runInstaller -silent -responseFile ~/db_swonly.rsp -ignorePrereqFailur
 On **obs**:
 
 ```bash
-root# /u01/app/oraInventory/orainstRoot.sh
-root# /u01/app/oracle/product/26ai/dbhome_1/root.sh
+oracle$ sudo /u01/app/oraInventory/orainstRoot.sh
+oracle$ sudo /u01/app/oracle/product/26ai/dbhome_1/root.sh
 ```
 
 Give obs the same `tnsnames.ora` as the database servers, then check it
@@ -4978,6 +5022,7 @@ guide. Data Guard terms are explained in more detail in
 | **Standby database** | A copy of the primary, kept current from its redo, ready to take over. |
 | **Standby redo log (SRL)** | Log files on a standby that receive redo from the primary in real time. |
 | **Static registration** | Listing a service in `listener.ora` so the listener can connect to an instance that's down or in `NOMOUNT`. The broker needs it to restart databases. |
+| **`sudo` / `wheel` group** | `sudo` runs one command as `root` and records the command in the system journal. On Oracle Linux, members of the `wheel` group may use `sudo` for any command. This lab adds `oracle` to `wheel` (section 2.5, step 1), so `oracle` does all the work on the VMs. |
 | **Switchover** | A planned role swap between primary and standby with no data loss. |
 | **`SYSDBA` / `SYSDG`** | Administrative privileges. `SYSDBA` can do anything; `SYSDG` is limited to Data Guard tasks. |
 | **`SYNC` / `ASYNC`** | Redo transport modes. With `SYNC`, a commit waits until the standby confirms it has the redo; with `ASYNC`, it doesn't wait. |
