@@ -35,11 +35,20 @@ td code{overflow-wrap:anywhere;word-break:normal}
 body.wide main{max-width:1500px}
 body.wide table{display:table;table-layout:auto}
 body.wide td:first-child{min-width:14em}
+.toc>details>summary{font-weight:600;cursor:pointer}
+.toc .tocbtns{margin:.4em 0 .2em}
+.toc .tocbtns button{font:12px system-ui,sans-serif;padding:2px 10px;margin-right:6px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
+.toc ul.toc1{list-style:none;padding-left:0}
+.toc ul.toc1>li{margin:.15em 0}
+.toc ul.toc1>li>details>summary{cursor:pointer}
+.toc ul.toc1>li.leaf{padding-left:1.1em}
+.toc ul.toc2{margin:.2em 0 .4em;padding-left:2.2em}
+.toc ul.toc2 li{margin:.1em 0}
 </style></head>
 <body><main>
 <h1 id="oracle-data-guard-26ai-two-server-lab-on-kvmqemu">Oracle Data Guard 26ai — Two-Server Lab on KVM/QEMU</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-08 · Companion guide: <a href="Oracle-DataGuard-26ai-Common-Issues.html">Common Issues</a></p>
-<nav class="toc"><strong>Contents</strong><ul><li><a href="#introduction">Introduction</a></li><li><a href="#1-requirements">1. Requirements</a></li><li><a href="#2-build-the-vms">2. Build the VMs</a></li><li><a href="#3-install-the-oracle-software">3. Install the Oracle software</a></li><li><a href="#4-create-the-primary-database">4. Create the primary database</a></li><li><a href="#5-prepare-the-primary-for-data-guard">5. Prepare the primary for Data Guard</a></li><li><a href="#6-create-the-physical-standby">6. Create the physical standby</a></li><li><a href="#7-configure-the-data-guard-broker">7. Configure the Data Guard broker</a></li><li><a href="#8-verify-end-to-end">8. Verify end to end</a></li><li><a href="#9-role-changes">9. Role changes</a></li><li><a href="#glossary">Glossary</a></li></ul></nav>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-09 · Companion guide: <a href="Oracle-DataGuard-26ai-Common-Issues.html">Common Issues</a></p>
+<nav class="toc"><details open><summary>Contents</summary><div class="tocbtns"><button type="button" data-toc="open">Expand all</button><button type="button" data-toc="close">Collapse all</button></div><ul class="toc1"><li><details><summary><a href="#introduction">Introduction</a></summary><ul class="toc2"><li><a href="#what-this-guide-is">What this guide is</a></li><li><a href="#why-a-database-needs-a-standby">Why a database needs a standby</a></li><li><a href="#oracle-database-basics">Oracle Database basics</a></li><li><a href="#what-data-guard-is">What Data Guard is</a></li><li><a href="#advantages-and-disadvantages">Advantages and disadvantages</a></li><li><a href="#alternatives-to-oracle-data-guard">Alternatives to Oracle Data Guard</a></li><li><a href="#alternatives-at-a-glance-summary-comparison">Alternatives at a glance: summary comparison</a></li><li><a href="#choosing-between-data-guard-and-the-alternatives">Choosing between Data Guard and the alternatives</a></li><li><a href="#oracle-documentation-26ai">Oracle documentation (26ai)</a></li><li><a href="#reference-lab-layout">Reference lab layout</a></li><li><a href="#conventions">Conventions</a></li><li><a href="#working-in-tmux">Working in <code>tmux</code></a></li><li><a href="#how-the-guide-is-organized">How the guide is organized</a></li></ul></details></li><li><details><summary><a href="#1-requirements">1. Requirements</a></summary><ul class="toc2"><li><a href="#11-kvm-host">1.1 KVM host</a></li><li><a href="#12-virtual-machines-each-server">1.2 Virtual machines (each server)</a></li><li><a href="#13-operating-system-configuration-both-servers">1.3 Operating system configuration (both servers)</a></li><li><a href="#14-oracle-software-both-servers">1.4 Oracle software (both servers)</a></li><li><a href="#15-database-requirements">1.5 Database requirements</a></li><li><a href="#16-licensing">1.6 Licensing</a></li><li><a href="#17-tools-used-in-this-guide">1.7 Tools used in this guide</a></li></ul></details></li><li><details><summary><a href="#2-build-the-vms">2. Build the VMs</a></summary><ul class="toc2"><li><a href="#21-create-the-lab-network">2.1 Create the lab network</a></li><li><a href="#22-get-the-oracle-linux-9-installation-iso">2.2 Get the Oracle Linux 9 installation ISO</a></li><li><a href="#23-write-the-kickstart-file">2.3 Write the kickstart file</a></li><li><a href="#24-create-and-install-the-vms">2.4 Create and install the VMs</a></li><li><a href="#25-configure-the-os-on-both-servers">2.5 Configure the OS on both servers</a></li><li><a href="#26-verify-both-servers">2.6 Verify both servers</a></li><li><a href="#27-take-a-snapshot-of-the-clean-os">2.7 Take a snapshot of the clean OS</a></li></ul></details></li><li><details><summary><a href="#3-install-the-oracle-software">3. Install the Oracle software</a></summary><ul class="toc2"><li><a href="#31-download-the-software-host">3.1 Download the software (host)</a></li><li><a href="#32-copy-the-software-to-both-servers">3.2 Copy the software to both servers</a></li><li><a href="#33-unzip-the-image-into-oracle_home-both-servers">3.3 Unzip the image into ORACLE_HOME (both servers)</a></li><li><a href="#34-write-the-response-file-both-servers">3.4 Write the response file (both servers)</a></li><li><a href="#35-run-the-prerequisite-checks-both-servers">3.5 Run the prerequisite checks (both servers)</a></li><li><a href="#36-install-the-software-both-servers">3.6 Install the software (both servers)</a></li><li><a href="#37-verify-both-homes-are-identical">3.7 Verify both homes are identical</a></li><li><a href="#38-clean-up-and-snapshot">3.8 Clean up and snapshot</a></li></ul></details></li><li><details><summary><a href="#4-create-the-primary-database">4. Create the primary database</a></summary><ul class="toc2"><li><a href="#41-before-you-start-prod">4.1 Before you start (prod)</a></li><li><a href="#42-create-the-database-with-dbca-prod">4.2 Create the database with DBCA (prod)</a></li><li><a href="#43-open-the-pdb-automatically-prod">4.3 Open the PDB automatically (prod)</a></li><li><a href="#44-verify-the-database-prod">4.4 Verify the database (prod)</a></li><li><a href="#45-create-a-test-table-to-watch-replication-prod">4.5 Create a test table to watch replication (prod)</a></li><li><a href="#46-snapshot-the-primary">4.6 Snapshot the primary</a></li></ul></details></li><li><details><summary><a href="#5-prepare-the-primary-for-data-guard">5. Prepare the primary for Data Guard</a></summary><ul class="toc2"><li><a href="#51-turn-on-force-logging-prod">5.1 Turn on force logging (prod)</a></li><li><a href="#52-turn-on-flashback-database-prod">5.2 Turn on Flashback Database (prod)</a></li><li><a href="#53-add-standby-redo-logs-prod">5.3 Add standby redo logs (prod)</a></li><li><a href="#54-set-the-data-guard-parameters-prod">5.4 Set the Data Guard parameters (prod)</a></li><li><a href="#55-configure-the-listener-with-static-entries-prod-and-prod2">5.5 Configure the listener with static entries (prod and prod2)</a></li><li><a href="#56-create-tnsnamesora-prod-and-prod2">5.6 Create <code>tnsnames.ora</code> (prod and prod2)</a></li><li><a href="#57-start-the-listeners-and-test-the-network-prod-and-prod2">5.7 Start the listeners and test the network (prod and prod2)</a></li><li><a href="#58-verify-the-primary-is-ready-for-data-guard-prod">5.8 Verify the primary is ready for Data Guard (prod)</a></li></ul></details></li><li><details><summary><a href="#6-create-the-physical-standby">6. Create the physical standby</a></summary><ul class="toc2"><li><a href="#61-copy-the-password-file-prod-prod2">6.1 Copy the password file (prod → prod2)</a></li><li><a href="#62-create-the-directories-prod2">6.2 Create the directories (prod2)</a></li><li><a href="#63-create-a-minimal-parameter-file-prod2">6.3 Create a minimal parameter file (prod2)</a></li><li><a href="#64-start-the-standby-instance-in-nomount-prod2">6.4 Start the standby instance in NOMOUNT (prod2)</a></li><li><a href="#65-test-both-connections-prod2">6.5 Test both connections (prod2)</a></li><li><a href="#66-run-the-rman-duplicate-prod2">6.6 Run the RMAN duplicate (prod2)</a></li><li><a href="#67-finish-the-standby-prod2">6.7 Finish the standby (prod2)</a></li><li><a href="#68-verify-the-standby-prod2-and-prod">6.8 Verify the standby (prod2 and prod)</a></li><li><a href="#69-snapshot-both-servers">6.9 Snapshot both servers</a></li></ul></details></li><li><details><summary><a href="#7-configure-the-data-guard-broker">7. Configure the Data Guard broker</a></summary><ul class="toc2"><li><a href="#71-start-the-broker-processes-prod-and-prod2">7.1 Start the broker processes (prod and prod2)</a></li><li><a href="#72-create-the-configuration-prod">7.2 Create the configuration (prod)</a></li><li><a href="#73-add-the-standby-prod">7.3 Add the standby (prod)</a></li><li><a href="#74-enable-the-configuration-prod">7.4 Enable the configuration (prod)</a></li><li><a href="#75-check-the-network-setup-the-broker-will-use-either-server">7.5 Check the network setup the broker will use (either server)</a></li><li><a href="#76-choose-the-protection-mode-either-server">7.6 Choose the protection mode (either server)</a></li><li><a href="#77-verify-dgmgrl-prod-and-prod2">7.7 Verify (DGMGRL, prod and prod2)</a></li></ul></details></li><li><details><summary><a href="#8-verify-end-to-end">8. Verify end to end</a></summary><ul class="toc2"><li><a href="#81-validate-both-databases-dgmgrl">8.1 Validate both databases (DGMGRL)</a></li><li><a href="#82-log-switch-test-prod-then-prod2">8.2 Log switch test (prod, then prod2)</a></li><li><a href="#83-commit-test-prove-a-committed-change-was-applied-prod-then-prod2">8.3 Commit test: prove a committed change was applied (prod, then prod2)</a></li><li><a href="#84-snapshot-standby-test-see-the-row-on-prod2-optional">8.4 Snapshot standby test: see the row on prod2 (optional)</a></li><li><a href="#85-load-test-watch-lag-rise-and-recover-prod-and-dgmgrl">8.5 Load test: watch lag rise and recover (prod and DGMGRL)</a></li><li><a href="#86-gap-test-the-standby-heals-itself-dgmgrl-prod-and-prod2">8.6 Gap test: the standby heals itself (DGMGRL, prod and prod2)</a></li><li><a href="#87-set-up-archived-log-cleanup-prod-and-prod2">8.7 Set up archived-log cleanup (prod and prod2)</a></li><li><a href="#88-check-both-alert-logs-prod-and-prod2">8.8 Check both alert logs (prod and prod2)</a></li><li><a href="#89-final-checklist-and-snapshot">8.9 Final checklist and snapshot</a></li></ul></details></li><li><details><summary><a href="#9-role-changes">9. Role changes</a></summary><ul class="toc2"><li><a href="#91-before-every-switchover-dgmgrl">9.1 Before every switchover (DGMGRL)</a></li><li><a href="#92-switchover-prod2-becomes-the-primary">9.2 Switchover: prod2 becomes the primary</a></li><li><a href="#93-give-applications-a-role-based-service">9.3 Give applications a role-based service</a></li><li><a href="#94-switchback-prod-becomes-the-primary-again">9.4 Switchback: prod becomes the primary again</a></li><li><a href="#95-failover-the-primary-is-lost">9.5 Failover: the primary is lost</a></li><li><a href="#96-reinstate-the-old-primary-as-a-standby">9.6 Reinstate the old primary as a standby</a></li><li><a href="#97-fast-start-failover-with-an-observer-optional">9.7 Fast-Start Failover with an observer (optional)</a></li><li><a href="#98-prevent-an-accidental-failover-during-planned-maintenance">9.8 Prevent an accidental failover during planned maintenance</a></li><li><a href="#99-back-to-the-starting-point">9.9 Back to the starting point</a></li></ul></details></li><li class="leaf"><a href="#glossary">Glossary</a></li></ul></details></nav>
 <h2 id="introduction">Introduction</h2>
 <h3 id="what-this-guide-is">What this guide is</h3>
 <p>This guide is an introduction to Oracle Data Guard, for DBAs who are new
@@ -58,12 +67,12 @@ along the way.</p>
 <p><strong>Who it's for.</strong> You don't need to know Data Guard, database replication
 or Oracle Real Application Clusters (RAC) already. You should be
 comfortable with SQL and the Linux command line. You need the root password of the
-two VMs, which you create, for the first login only. After that, the
+two VMs, which you create, for the first login only, on each VM's serial
+console. After that, the
 <code>oracle</code> user runs administration commands with <code>sudo</code>. You also need
-<code>sudo</code> on the KVM host for a few steps. If
-you're new to Oracle Database itself, read
-<a href="#oracle-database-basics">Oracle Database basics</a> first. Experienced DBAs
-can skip it. Every term the guide uses is defined in the
+<code>sudo</code> on the KVM host for a few steps.
+<a href="#oracle-database-basics">Oracle Database basics</a> provides a brief
+overview of Oracle concepts pertinent to this document. Every term the guide uses is defined in the
 <a href="#glossary">Glossary</a> at the end.</p>
 <p>A companion guide, <a href="Oracle-DataGuard-26ai-Common-Issues.html"><strong>Common Issues</strong></a>,
 collects symptom → cause → fix tables organized by the stage where each
@@ -365,9 +374,8 @@ primary's job.</p>
 </table>
 <h4 id="types-of-standby-database">Types of standby database</h4>
 <p>Data Guard supports three kinds of standby. This guide builds a
-<strong>physical standby</strong>, and shows a snapshot standby in section 8.4. A
-logical standby isn't built here, but it's worth knowing what it is and
-when you'd use one.</p>
+<strong>physical standby</strong>, and shows a snapshot standby in section 8.4.
+Creating and maintaining a logical standby is not covered in this guide.</p>
 <table>
 <thead>
 <tr>
@@ -483,7 +491,7 @@ standby.</p>
 </tr>
 <tr>
 <td><strong>Offload work to the standby</strong></td>
-<td>RMAN backups can run on the mounted standby without buying any extra option. This doesn't make the standby free: the standby server must already have its own Enterprise Edition (EE) licenses (section 1.6), and the EE license includes database backup. With an Active Data Guard license on both the primary and the standby, the standby can also serve read-only queries and reports.</td>
+<td>With an Active Data Guard license on both the primary and the standby, the standby can also serve read-only queries and reports.<br>RMAN backups can run on the mounted standby without buying any extra option. The standby server must have its own Enterprise Edition (EE) licenses (section 1.6).</td>
 </tr>
 <tr>
 <td><strong>Safe testing on real data</strong></td>
@@ -495,7 +503,7 @@ standby.</p>
 </tr>
 <tr>
 <td><strong>Built into the database</strong></td>
-<td>No third-party replication software, agents or storage features to install, patch and support separately.</td>
+<td>No third-party software needed.</td>
 </tr>
 </tbody>
 </table>
@@ -514,7 +522,7 @@ standby.</p>
 </tr>
 <tr>
 <td><strong>Double the hardware, storage and licensing</strong></td>
-<td>The standby needs the same capacity as the primary to run the workload after a role change. It must be licensed like the primary from the day it's built, not only after a failover (section 1.6).</td>
+<td>The standby requires the same amount of resources as the primary and an Enterprise Edition (EE) license.</td>
 </tr>
 <tr>
 <td><strong>The standby is idle without Active Data Guard</strong></td>
@@ -622,7 +630,7 @@ that don't come up elsewhere in the guide:</p>
 </tr>
 </tbody>
 </table>
-<p>The alternatives fall into four groups:</p>
+<p>The alternatives fall into three groups:</p>
 <table>
 <thead>
 <tr>
@@ -646,11 +654,6 @@ that don't come up elsewhere in the guide:</p>
 <td><strong>Physical standby without Data Guard</strong></td>
 <td>Ships archived logs and applies them to a standby copy</td>
 <td>A manual (scripted) standby</td>
-</tr>
-<tr>
-<td><strong>Managed services</strong></td>
-<td>Let a cloud provider run the standby</td>
-<td>Cloud-managed databases</td>
 </tr>
 </tbody>
 </table>
@@ -830,32 +833,6 @@ before Data Guard, and it's still allowed with Standard Edition 2.</p>
 </tr>
 </tbody>
 </table>
-<h4 id="cloud-managed-options">Cloud-managed options</h4>
-<p>Cloud databases with built-in standby or replication: for example
-<strong>Oracle Autonomous Database with Autonomous Data Guard</strong> and <strong>Oracle
-Base Database Service with managed Data Guard</strong>.</p>
-<table>
-<thead>
-<tr>
-<th>Advantages</th>
-<th>Disadvantages</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>The provider builds, patches and monitors the standby. Failover is often one click or automatic.</td>
-<td>Less control over versions, parameters and maintenance windows.</td>
-</tr>
-<tr>
-<td>No standby hardware to buy or manage.</td>
-<td>Running cost, plus licensing rules (included or bring-your-own-license) that differ by provider.</td>
-</tr>
-<tr>
-<td>Several use Data Guard underneath, so the concepts in this guide still apply.</td>
-<td>Moving large databases into or out of the cloud takes planning.</td>
-</tr>
-</tbody>
-</table>
 <div class="keybox">
 <h3 id="alternatives-at-a-glance-summary-comparison">Alternatives at a glance: summary comparison</h3>
 <table>
@@ -924,15 +901,6 @@ Base Database Service with managed Data Guard</strong>.</p>
 <td>No</td>
 <td>No</td>
 <td>SE2 or EE on both servers</td>
-</tr>
-<tr>
-<td><strong>Cloud-managed</strong></td>
-<td>Yes</td>
-<td>Depends on service</td>
-<td>Minutes</td>
-<td>Depends on service</td>
-<td>No</td>
-<td>Provider pricing</td>
 </tr>
 </tbody>
 </table>
@@ -1060,7 +1028,7 @@ the commands.</p>
 </tr>
 <tr>
 <td>Oracle release</td>
-<td>Oracle AI Database 26ai (RU 23.26.x), Enterprise Edition</td>
+<td>Oracle AI Database 26ai (RU 23.26.x), Enterprise Edition. The lab was built from the Database Release Update Gold Image 23.26.4.0.0 (patch 40014644), used as the database home image (section 3.1).</td>
 </tr>
 </tbody>
 </table>
@@ -1177,6 +1145,81 @@ EOF
 <p>Each step also carries a short <strong>Why</strong> note. Read them: they explain the
 failure the step prevents, which is what you will need when your
 environment doesn't match the lab exactly.</p>
+<h3 id="working-in-tmux">Working in <code>tmux</code></h3>
+<p>Sections 4.2 (DBCA), 6.6 (RMAN duplicate), 9.7 and 9.8 (the observer)
+run long jobs inside <code>tmux</code>, a terminal multiplexer installed in section
+2.5, step 1 (and on obs in 9.7). <code>tmux</code> keeps a session running on the
+VM when your SSH connection drops, so a laptop going to sleep doesn't
+kill a 20-minute RMAN duplicate halfway through. You can detach from the
+session, log out, and attach again later from a new login.</p>
+<p>Every <code>tmux</code> key starts with the <strong>prefix</strong>, <code>Ctrl+B</code>: press <code>Ctrl+B</code>,
+let go, then press the next key. The keys are case-sensitive.</p>
+<table>
+<thead>
+<tr>
+<th>Do this</th>
+<th>Keys or command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Start a named session</td>
+<td><code>tmux new -s dbca</code></td>
+</tr>
+<tr>
+<td>Detach, leaving the job running</td>
+<td><code>Ctrl+B</code>, then <code>d</code></td>
+</tr>
+<tr>
+<td>List the sessions on this VM</td>
+<td><code>tmux ls</code></td>
+</tr>
+<tr>
+<td>Attach to a session again</td>
+<td><code>tmux attach -t dbca</code></td>
+</tr>
+<tr>
+<td>Scroll back through the output</td>
+<td><code>Ctrl+B</code>, then <code>[</code>; then the arrow keys or PgUp/PgDn; <code>q</code> to stop scrolling</td>
+</tr>
+<tr>
+<td>Open a new window, go to the next or previous window</td>
+<td><code>Ctrl+B</code>, then <code>c</code>, <code>n</code> or <code>p</code></td>
+</tr>
+<tr>
+<td>Split the screen side by side, or top and bottom</td>
+<td><code>Ctrl+B</code>, then <code>%</code> or <code>"</code></td>
+</tr>
+<tr>
+<td>Move between split panes</td>
+<td><code>Ctrl+B</code>, then an arrow key</td>
+</tr>
+<tr>
+<td>List all key bindings</td>
+<td><code>Ctrl+B</code>, then <code>?</code> (<code>q</code> to close the list)</td>
+</tr>
+<tr>
+<td>End a session</td>
+<td><code>exit</code> in the session's last shell</td>
+</tr>
+</tbody>
+</table>
+<p>Three things that catch people out in this lab:</p>
+<ul>
+<li><strong>A new session doesn't keep variables set outside the session</strong>, such
+  as <code>SYSPW</code>. That's why the guide asks for the SYS password again inside
+  <code>tmux</code>. If a <code>DGMGRL</code> box stops with <code>SYSPW: is not set</code>, run the
+  password box in that session.</li>
+<li><strong>Sessions don't survive a VM reboot or a snapshot revert.</strong> Afterwards,
+  <code>tmux ls</code> says <code>no server running</code>, and any job that was running in
+  <code>tmux</code>, such as the observer, must be started again.</li>
+<li><strong>The mouse wheel doesn't scroll by default.</strong> Use <code>Ctrl+B</code>, <code>[</code>
+  instead, or turn on mouse support for the <code>oracle</code> user (the setting
+  applies to sessions started afterwards):</li>
+</ul>
+<p>On <strong>prod</strong>, <strong>prod2</strong> and <strong>obs</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ grep -qx 'set -g mouse on' ~/.tmux.conf 2&gt;/dev/null || echo 'set -g mouse on' &gt;&gt; ~/.tmux.conf
+</code></pre></div>
 <h3 id="how-the-guide-is-organized">How the guide is organized</h3>
 <ol>
 <li><strong>Requirements</strong> — host, VM, OS, network and database prerequisites.</li>
@@ -1553,8 +1596,7 @@ production data.</p>
   Enterprise Edition licenses, counted on that server. The only Data Guard
   item priced separately is the <strong>Active Data Guard</strong> option (below), and
   only if you use it.</li>
-<li><strong>The standby server needs its own full license, from the day it's
-  built.</strong> A standby that receives and applies redo is an installed, running
+<li><strong>The standby server needs its own full license.</strong> A standby that receives and applies redo is an installed, running
   database, even if it's never opened. It needs the same edition, license
   metric and options as the primary. There's no "license it only after a
   failover" arrangement for Data Guard.</li>
@@ -1876,6 +1918,10 @@ host$ diff ks-prod.cfg ks-prod2.cfg           # exactly 2 lines differ: the comm
 </thead>
 <tbody>
 <tr>
+<td><code>rootpw --iscrypted</code></td>
+<td>Sets the root password for the console login in section 2.5. Oracle Linux 9 doesn't allow <code>root</code> to log in over SSH with a password (the <code>sshd</code> default is <code>PermitRootLogin prohibit-password</code>), so <code>ssh root@prod.dg.lab</code> fails with "Permission denied". The guide keeps that default: <code>root</code> logs in once on the serial console, and every later login is <code>oracle</code> over SSH.</td>
+</tr>
+<tr>
 <td><code>timezone Etc/UTC --utc</code></td>
 <td>Both servers use the same zone. Mixed time zones make alert-log timestamps hard to line up when you're looking for the <em>first</em> error.</td>
 </tr>
@@ -2014,19 +2060,28 @@ detached with <code>Ctrl+]</code>, the VM is left shut off.</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ virsh list --all                    # prod and prod2: running
 host$ virsh domblklist prod               # vda vdb vdc vdd -&gt; the four prod-*.qcow2 files
 host$ ping -c2 prod.dg.lab &amp;&amp; ping -c2 prod2.dg.lab
-host$ ssh root@prod.dg.lab hostname            # prod.dg.lab
-host$ ssh root@prod2.dg.lab hostname           # prod2.dg.lab
+host$ ssh-keyscan -t ed25519 prod.dg.lab 2&gt;/dev/null    # one line &quot;prod.dg.lab ssh-ed25519 AAAA...&quot;: sshd answers
+host$ ssh-keyscan -t ed25519 prod2.dg.lab 2&gt;/dev/null   # one line &quot;prod2.dg.lab ssh-ed25519 AAAA...&quot;: sshd answers
 </code></pre></div>
+<p><em>Why <code>ssh-keyscan</code> and not <code>ssh root@...</code>:</em> Oracle Linux 9 refuses
+password logins over SSH for <code>root</code>, and the <code>oracle</code> user doesn't exist
+yet. <code>ssh-keyscan</code> only asks the SSH server for the server's host key, so
+a printed key line proves the VM is up and <code>sshd</code> is listening, without
+logging in.</p>
 <h3 id="25-configure-the-os-on-both-servers">2.5 Configure the OS on both servers</h3>
 <p>Run <strong>every</strong> step in this section on <strong>prod and on prod2</strong>. Steps that
 differ between the two servers say so.</p>
 <p><strong>Step 1: update the OS, install the Oracle preinstall package and
 <code>bash-completion</code>, and give <code>oracle</code> <code>sudo</code> rights.</strong> This is the only
 step on prod and prod2 that runs as <code>root</code>: the <code>oracle</code> user doesn't
-exist until the preinstall package creates the user. Log in from the KVM
-host with <code>ssh root@prod.dg.lab</code> and <code>ssh root@prod2.dg.lab</code>, using the
-root password from the kickstart (section 2.3).</p>
-<p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
+exist until the preinstall package creates the user. Log in as <code>root</code> on the
+VM's serial console, using the root password from the kickstart
+(section 2.3). SSH as <code>root</code> is refused: Oracle Linux 9 doesn't allow
+root password logins over SSH.</p>
+<p>On the <strong>KVM host</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ virsh console prod                       # press Enter for &quot;prod login:&quot;, log in as root
+</code></pre></div>
+<p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y update
 root# dnf -y install oracle-ai-database-preinstall-26ai tmux
 root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
@@ -2035,6 +2090,29 @@ root# id -nG oracle                            # includes wheel
 root# passwd oracle                            # set the oracle OS password; sudo asks for this password
 root# reboot
 </code></pre></div>
+<p>The console stays attached while prod reboots. Press <code>Ctrl+]</code> to get the
+<code>host$</code> prompt back.</p>
+<p>On the <strong>KVM host</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ virsh console prod2                      # press Enter for &quot;prod2 login:&quot;, log in as root
+</code></pre></div>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">root# dnf -y update
+root# dnf -y install oracle-ai-database-preinstall-26ai tmux
+root# rpm -q bash-completion || dnf -y install bash-completion   # installs the package only if missing
+root# usermod -aG wheel oracle
+root# id -nG oracle                            # includes wheel
+root# passwd oracle                            # set the oracle OS password; sudo asks for this password
+root# reboot
+</code></pre></div>
+<p>Press <code>Ctrl+]</code> while prod2 reboots to get the <code>host$</code> prompt back.</p>
+<p>If <code>virsh console</code> says "Active console session exists for this
+domain", another terminal is still attached to that VM's console (often
+the <code>virt-install</code> terminal, or a <code>virt-manager</code> window open on the VM). Press <code>Ctrl+]</code> in that terminal, or take
+the console over with <code>virsh console prod --force</code>.</p>
+<p><em>Why the serial console:</em> the kickstart passes <code>console=ttyS0</code> to the
+kernel, so the VM's console works in a plain terminal with no graphics.
+The console is a local login, so the SSH rule against <code>root</code> doesn't
+apply.</p>
 <p><em>Why:</em> the preinstall package creates <code>oracle</code>, <code>oinstall</code>, <code>dba</code>,
 <code>oper</code>, <code>backupdba</code>, <code>dgdba</code>, <code>kmdba</code> and <code>racdba</code>, and sets the kernel
 parameters and the <code>nofile</code>/<code>nproc</code>/<code>memlock</code> limits. Updating first means
@@ -2054,10 +2132,17 @@ each command that needs root privileges with <code>sudo</code>. The reboot ends 
 <code>root</code> session; the next <code>oracle</code> login picks up the new group.</p>
 <p>After the reboot, log in as <code>oracle</code>:</p>
 <p>On the <strong>KVM host</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@prod.dg.lab                   # and ssh oracle@prod2.dg.lab in a second terminal
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@prod.dg.lab
 </code></pre></div>
 <p>Check that <code>sudo</code> works:</p>
-<p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo whoami                            # asks for the oracle password, then prints root
+</code></pre></div>
+<p>Open a second terminal for prod2.</p>
+<p>On the <strong>KVM host</strong> (second terminal):</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@prod2.dg.lab
+</code></pre></div>
+<p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sudo whoami                            # asks for the oracle password, then prints root
 </code></pre></div>
 <p><strong>Optional: install extra tools.</strong> None of these is needed for Data Guard.
@@ -2294,6 +2379,13 @@ download to the KVM host:</p>
 </tr>
 </tbody>
 </table>
+<p><strong>The lab in this guide was built from the Database Release Update Gold
+Image 23.26.4.0.0, patch 40014644</strong> (<code>p40014644_*.zip</code> from My Oracle
+Support), used as <code>&lt;DB_ZIP&gt;</code>, the database home image. A gold image is a
+database home image with the RU already applied, so the lab needed no
+separate RU download and no <code>-applyRU</code>. If you use a newer gold image or
+RU, the steps are the same, but version numbers in command output will
+differ.</p>
 <p>Note the exact file names. The commands below use <code>&lt;DB_ZIP&gt;</code>,
 <code>&lt;OPATCH_ZIP&gt;</code> and <code>&lt;RU_ZIP&gt;</code> for them.</p>
 <p>Verify on the <strong>KVM host</strong>:</p>
@@ -2494,7 +2586,7 @@ them, the database starts but some connections fail with <code>ORA-27140</code>
 <p>On <strong>prod</strong> and <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ cat /etc/oraInst.loc                    # inventory_loc=/u01/app/oraInventory, inst_group=oinstall
 oracle$ ls -l $ORACLE_HOME/bin/oracle            # -rwsr-s--x ... oracle oinstall  (setuid + setgid bits set)
-oracle$ sqlplus -v                               # SQL*Plus: Release 23.26.x ...
+oracle$ sqlplus -v                               # SQL*Plus: Release 23.26.x ... (23.26.4.0.0 in this lab)
 oracle$ $ORACLE_HOME/OPatch/opatch lspatches     # list of applied patches
 oracle$ $ORACLE_HOME/bin/orabase                 # /u01/app/oracle
 </code></pre></div>
@@ -2603,8 +2695,9 @@ oracle$ echo $ORACLE_SID $ORACLE_HOME            # proddb /u01/app/oracle/produc
 oracle$ df -h /u02/oradata /u03/fra              # both empty, ~100 GB free
 oracle$ grep -E 'HugePages_(Total|Free)' /proc/meminfo   # Total 8250, Free 8250
 </code></pre></div>
-<p>DBCA takes 15–30 minutes. Run it inside <code>tmux</code> (installed in section
-2.5, step 1) so a dropped SSH session doesn't kill it:</p>
+<p>DBCA takes 15–30 minutes. Run DBCA inside <code>tmux</code> (installed in section
+2.5, step 1) so a dropped SSH session doesn't kill DBCA. The keys you need
+are in <a href="#working-in-tmux">Working in <code>tmux</code></a>:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ tmux new -s dbca                         # reattach later with: tmux attach -t dbca
 </code></pre></div>
@@ -2643,13 +2736,27 @@ instance started). Fix that error, delete the partial database with
 <code>dbca -silent -deleteDatabase -sourceDB proddb</code>, and run DBCA again, or
 revert to the <code>sw-ready</code> snapshot.</p>
 <h3 id="43-open-the-pdb-automatically-prod">4.3 Open the PDB automatically (prod)</h3>
+<p>DBCA leaves <code>pdb1</code> open, so only the open state needs saving.</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+select name, open_mode from v$pdbs;
+-- PDB1  READ WRITE
+alter pluggable database pdb1 save state;
+select con_name, instance_name, state from dba_pdb_saved_states;
+-- PDB1  proddb  OPEN
+EOF
+</code></pre></div>
+<p>If the query shows <code>pdb1</code> as <code>MOUNTED</code>, open <code>pdb1</code> first, then save the
+state:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 alter pluggable database pdb1 open;
--- no-op if it is already open
 alter pluggable database pdb1 save state;
 EOF
 </code></pre></div>
+<p><code>ORA-65019: pluggable database PDB1 already open</code> from <code>alter pluggable
+database pdb1 open</code> is harmless: <code>pdb1</code> is already open, and the
+<code>save state</code> line still runs.</p>
 <p><strong>Why:</strong> without a saved state, <code>pdb1</code> stays in <code>MOUNTED</code> after every
 restart of the CDB, and applications connecting to the <code>pdb1</code> service get
 <code>ORA-01109</code> or <code>ORA-12514</code>.</p>
@@ -3319,7 +3426,7 @@ fails:</p>
 </tbody>
 </table>
 <h3 id="66-run-the-rman-duplicate-prod2">6.6 Run the RMAN duplicate (prod2)</h3>
-<p>Run it inside <code>tmux</code>, as for DBCA, and keep a log:</p>
+<p>Run the duplicate inside <code>tmux</code>, as for DBCA (<a href="#working-in-tmux">Working in <code>tmux</code></a>), and keep a log:</p>
 <p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ tmux new -s dup                          # reattach later with: tmux attach -t dup
 </code></pre></div>
@@ -3360,6 +3467,20 @@ EOF
 prod2 (<code>auxiliary</code>) with the same <code>SYS</code> password, then runs the whole
 <code>run { ... }</code> block. <code>tee</code> shows the output and keeps a copy in the log. With this lab's small database, it takes a
 few minutes. It ends with <code>Finished Duplicate Db</code>.</p>
+<p><strong><code>ORA-00313</code> in prod2's alert log is expected.</strong> Near the end of the
+duplicate, RMAN runs <code>alter database clear logfile group N</code> for each redo
+log group. The standby control file lists log files that don't exist on
+prod2 yet, so the alert log shows <code>ORA-00313: open failed for members of
+log group N of thread 1</code> (sometimes with <code>ORA-00312</code> and <code>ORA-27037</code>)
+before RMAN creates the file. The error is harmless when
+<code>Completed: alter database clear logfile group N</code> follows for the same
+group, and the duplicate ends with <code>Finished Duplicate Db</code>.</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ grep -c 'Finished Duplicate Db' /home/oracle/dup_proddb_stby.log    # 1
+oracle$ grep -E 'ORA-00313|Completed: alter database clear logfile' \
+          $ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log | tail -20
+                    # every group with ORA-00313 has a &quot;Completed: alter database clear logfile group N&quot; line
+</code></pre></div>
 <p><strong>Why each line:</strong></p>
 <table>
 <thead>
@@ -3485,8 +3606,41 @@ select group#, thread#, bytes/1024/1024 mb, status from v$standby_log;
 -- 4 rows, thread 1, 1024 MB each
 EOF
 </code></pre></div>
-<p>If there are none, add them the same way as on the primary (4 × 1 GB,
-section 5.3). Redo apply must be stopped, which it is at this point.</p>
+<p>If the query returns no rows, add the standby redo logs the same way as
+on the primary (4 × 1 GB, section 5.3). Redo Apply must be stopped while
+standby redo logs are added.</p>
+<p><strong>Only if the <code>v$standby_log</code> query returned no rows: stop Redo Apply.</strong> At this point Redo Apply isn't running yet, so the
+<code>cancel</code> statement returns <code>ORA-16136: Managed Standby Recovery not
+active</code>, which is harmless. The query confirms that no <code>MRP0</code> process is
+running.</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+alter database recover managed standby database cancel;
+-- Database altered, or ORA-16136 if Redo Apply wasn't running
+select name, role, action from v$dataguard_process
+where role like 'recovery%' or name like 'MRP%';
+-- no rows selected
+EOF
+</code></pre></div>
+<p><strong>Add the standby redo logs</strong> (one more group than the primary's 3 online
+groups, all 1 GB):</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+alter database add standby logfile thread 1 size 1G;
+alter database add standby logfile thread 1 size 1G;
+alter database add standby logfile thread 1 size 1G;
+alter database add standby logfile thread 1 size 1G;
+set lines 200 pages 100
+select group#, thread#, bytes/1024/1024 mb, status from v$standby_log;
+-- 4 rows, thread 1, 1024 MB each, UNASSIGNED
+EOF
+</code></pre></div>
+<p><strong>After section 7 the broker manages Redo Apply.</strong> To add standby redo
+logs then, stop and restart Redo Apply in <code>DGMGRL</code> instead of with SQL:
+<code>edit database proddb_stby set state='APPLY-OFF';</code> before adding the
+logs, and <code>edit database proddb_stby set state='APPLY-ON';</code> afterwards.
+A SQL <code>cancel</code> behind the broker's back makes the broker report the
+standby as inconsistent.</p>
 <p>Tidy up the startup files and register the database in <code>/etc/oratab</code>:</p>
 <p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ ls -l $ORACLE_HOME/dbs/spfileproddb_stby.ora          # the standby's own spfile from RMAN
@@ -3776,7 +3930,12 @@ select flashback_on from v$database;
 EOF
 </code></pre></div>
 <p>If it fails with <code>ORA-01153</code> (an incompatible media recovery is active),
-stop Redo Apply, turn Flashback on, and start apply again:</p>
+stop Redo Apply, turn Flashback on, and start apply again.</p>
+<p>Set the <code>SYS</code> password for this shell first (the <code>DGMGRL</code> commands below
+connect with <code>SYSPW</code>):</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ read -rsp 'SYS password: ' SYSPW; echo
+</code></pre></div>
 <p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
@@ -3915,6 +4074,32 @@ from v$archive_dest_status where dest_id = 2;
 -- 2  VALID  (no error)  NO GAP
 EOF
 </code></pre></div>
+<p><strong><code>RESOLVABLE GAP</code> on the first run is normal.</strong> The primary kept
+generating redo while the duplicate ran and before the broker started
+transport, so the standby is missing a few archived logs. Gap resolution
+fetches the missing logs automatically: prod2 asks prod through
+<code>FAL_SERVER</code>, and prod sends them. Wait a minute, then check the gap on
+prod2 and run the query on prod again.</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+select thread#, low_sequence#, high_sequence# from v$archive_gap;
+-- no rows selected (the gap is filled)
+EOF
+</code></pre></div>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+set lines 200 pages 100
+select dest_id, status, error, gap_status
+from v$archive_dest_status where dest_id = 2;
+-- 2  VALID  (no error)  NO GAP
+EOF
+</code></pre></div>
+<p>If <code>RESOLVABLE GAP</code> stays for more than a few minutes, look for errors
+about the missing sequence numbers in prod2's alert log and in prod's
+alert log, and check that <code>show parameter fal_server</code> on prod2 shows
+<code>PRODDB</code>. <code>UNRESOLVABLE GAP</code> means a needed archived log no longer exists
+on prod (deleted, or not in the recovery area): restore that log on prod
+with RMAN, or rebuild the standby (section 6).</p>
 <p>On <strong>prod2</strong>, redo apply is running:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 set lines 200 pages 100
@@ -3922,7 +4107,8 @@ show parameter fal_server
 -- PRODDB
 select name, role, action from v$dataguard_process
 where role like 'recovery%' or name like 'MRP%';
--- MRP0  managed recovery  APPLYING_LOG (or WAIT_FOR_LOG while idle)
+-- MRP0  managed recovery PSBY BG  IDLE (the coordinator)
+-- PR00, PR01 ...  recovery logmerger / recovery applier  APPLYING_LOG
 select name, value from v$dataguard_stats
 where name in ('transport lag','apply lag');
 -- both +00 00:00:00 or a few seconds
@@ -3997,7 +4183,7 @@ sets up archived-log cleanup and snapshots the working lab.</p>
 <td>prod, then prod2</td>
 </tr>
 <tr>
-<td>8.3 SCN test</td>
+<td>8.3 Commit test</td>
 <td>A committed change has been applied (no Active Data Guard needed)</td>
 <td>prod, then prod2</td>
 </tr>
@@ -4014,7 +4200,7 @@ sets up archived-log cleanup and snapshots the working lab.</p>
 <tr>
 <td>8.6 Gap test</td>
 <td>The standby fetches missing redo by itself</td>
-<td><code>DGMGRL</code>, prod</td>
+<td><code>DGMGRL</code>, prod, prod2</td>
 </tr>
 <tr>
 <td>8.7 Archived-log cleanup</td>
@@ -4138,72 +4324,71 @@ primary's current sequence proves <strong>real-time apply</strong>. Redo is appl
 it arrives, not only when a whole log file is archived. If no standby log
 is ever <code>ACTIVE</code>, the standby redo logs are missing or the wrong size
 (section 5.3), and the standby is up to one full log behind at all times.</p>
-<h3 id="83-scn-test-prove-a-committed-change-was-applied-prod-then-prod2">8.3 SCN test: prove a committed change was applied (prod, then prod2)</h3>
+<h3 id="83-commit-test-prove-a-committed-change-was-applied-prod-then-prod2">8.3 Commit test: prove a committed change was applied (prod, then prod2)</h3>
 <p>The standby is <code>MOUNTED</code> (no Active Data Guard), so you can't query the
-table there. Instead, compare <strong>SCNs</strong>: the standby's <code>CURRENT_SCN</code> is
-how far redo apply has got.</p>
-<p>On <strong>prod</strong>, note the SCN <strong>first</strong>, then commit a change:</p>
+table there. Instead, commit a change on prod, switch logs so the log
+that holds the commit is archived and sent, and check that prod2 has
+applied that log.</p>
+<p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
-set lines 200 pages 100
-select current_scn from v$database;
--- e.g. 3456789, note it
 alter session set container = pdb1;
-insert into dgtest.heartbeat (note) values ('scn test');
+insert into dgtest.heartbeat (note) values ('commit test');
 commit;
+alter session set container = cdb$root;
+alter system archive log current;
+select max(sequence#) from v$archived_log where dest_id = 1;
+-- e.g. 14, note it
 EOF
 </code></pre></div>
 <p>On <strong>prod2</strong>, a few seconds later:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 set lines 200 pages 100
-select current_scn from v$database;
--- must be greater than the number noted on prod
+select max(sequence#) from v$archived_log where applied = 'YES';
+-- the number noted on prod (or higher)
+select name, value from v$dataguard_stats
+where name in ('transport lag','apply lag');
+-- both +00 00:00:00 or a few seconds
 EOF
 </code></pre></div>
-<p><strong>Why this proves it:</strong> the commit happens <em>after</em> the SCN you noted, so
-its SCN is higher. On a mounted standby, <code>CURRENT_SCN</code> is the last SCN
-that redo apply has reached. Once it's past the number you noted, the
-commit's redo has been received <strong>and applied</strong>. This works on a mounted
-standby without the Active Data Guard option.</p>
-<p><strong>Why note the SCN before the commit, not after:</strong> the primary's SCN keeps
-rising even when nothing is written, for example each time it's queried,
-but the standby only moves forward as redo arrives. An SCN read on prod
-<em>after</em> the commit can be higher than any redo sent so far, so the standby
-may stay below it even though the commit has been applied. If that
-happens, <code>alter system archive log current;</code> on prod sends more redo and
-moves the standby past it.</p>
-<p><strong>If prod2's SCN is lower than the number you noted</strong> (for example 2132437
-on prod2 against 2132652 on prod), apply hasn't caught up yet. On an idle
-lab primary, redo apply often stops a little short of the primary's last
-commit until more redo arrives. Work through these steps in order.</p>
-<p><strong>Step 1.</strong> Wait about 10 seconds and run the prod2 query again. If it's
-now higher, the test has passed.</p>
-<p><strong>Step 2.</strong> If it's still lower, force a log switch. On <strong>prod</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
-alter system archive log current;
-EOF
-</code></pre></div>
-<p><em>Why:</em> the log switch closes the current log and sends it to prod2, so
-apply has complete redo up to and past the commit. Run the prod2 query
-again a few seconds later.</p>
-<p><strong>Step 3.</strong> If it's <strong>still</strong> lower, check apply and the lags. On <strong>prod2</strong>:</p>
+<p><strong>Why this proves it:</strong> the commit's redo is written to the current
+online log. <code>archive log current</code> closes that log, archives the log as
+sequence N and sends the log to prod2. When prod2 shows sequence N as
+applied, the commit's redo has been received <strong>and applied</strong>. This works
+on a mounted standby without the Active Data Guard option.
+<code>archive log current</code> runs in the root container, hence the switch back
+to <code>cdb$root</code>.</p>
+<p><strong>Why not compare SCNs:</strong> on a mounted 26ai standby,
+<code>v$database.current_scn</code> can trail the redo that has actually been
+applied. This lab saw prod2's <code>CURRENT_SCN</code> stay below an SCN noted on
+prod <strong>before</strong> the commit, while both lags were 0 and the log holding
+the commit was already applied. Log sequence numbers don't have that
+problem.</p>
+<p><strong>If prod2's number is lower than the number you noted,</strong> work through
+these steps in order.</p>
+<p><strong>Step 1.</strong> Wait about 10 seconds and run the prod2 query again. If the
+number now matches, the test has passed.</p>
+<p><strong>Step 2.</strong> If the number is still lower, check apply and the lags. On
+<strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 set lines 200 pages 100
 col name for a20
 col value for a20
-select name, role, action, sequence# from v$dataguard_process where name = 'MRP0';
+select name, role, action from v$dataguard_process where role like '%recovery%';
 select name, value from v$dataguard_stats where name in ('transport lag','apply lag');
 EOF
 </code></pre></div>
 <p>What to look for:</p>
 <ul>
-<li><strong>No <code>MRP0</code> row:</strong> redo apply is stopped. Run
+<li><strong><code>PR00</code>, <code>PR01</code> … rows show <code>APPLYING_LOG</code>, and <code>MRP0</code> shows <code>IDLE</code>:</strong>
+  apply is running. <code>MRP0</code> coordinates Redo Apply, and the <code>PR0n</code>
+  processes do the applying, so <code>IDLE</code> on <code>MRP0</code> is normal. If both lags
+  are a few seconds or less, repeat step 1.</li>
+<li><strong>No <code>MRP0</code> row:</strong> Redo Apply is stopped. Run
   <code>DGMGRL&gt; edit database proddb_stby set state='APPLY-ON';</code> on <strong>prod</strong>,
-  and check the prod2 alert log for the error that stopped it.</li>
-<li><strong><code>MRP0</code> shows <code>APPLYING_LOG</code> or <code>WAIT_FOR_LOG</code>, and both lags are a few
-  seconds or less:</strong> apply is working. Repeat step 2.</li>
+  and check the prod2 alert log for the error that stopped Redo Apply.</li>
 <li><strong>Transport lag is high or empty:</strong> redo isn't arriving. Run
   <code>DGMGRL&gt; show database proddb_stby;</code> on <strong>prod</strong>, and see Common Issues,
-  stage G.</li>
+  stage G. A <code>RESOLVABLE GAP</code> on prod is covered in section 7.7.</li>
 </ul>
 <h3 id="84-snapshot-standby-test-see-the-row-on-prod2-optional">8.4 Snapshot standby test: see the row on prod2 (optional)</h3>
 <p>A <strong>snapshot standby</strong> opens the standby read-write temporarily. Redo
@@ -4230,10 +4415,10 @@ set lines 200 pages 100
 select database_role, open_mode from v$database;
 -- SNAPSHOT STANDBY  READ WRITE
 alter pluggable database pdb1 open;
--- if not already open
+-- ORA-65019 (already open) is harmless here
 alter session set container = pdb1;
 select id, ts, note from dgtest.heartbeat order by id;
--- 'created on primary' and 'scn test' rows are there
+-- 'created on primary' and 'commit test' rows are there
 EOF
 </code></pre></div>
 <p>Convert it back, then <strong>check that apply has resumed</strong> (<code>DGMGRL</code>, either
@@ -4249,8 +4434,37 @@ EOF
 <p>What to look for:</p>
 <ul>
 <li><code>show configuration</code>: Physical standby, SUCCESS (after a short WARNING)</li>
-<li><code>show database proddb_stby</code>: Apply Lag back to 0</li>
+<li><code>show database proddb_stby</code>, straight after the conversion: Transport
+  Lag of a few minutes and Apply Lag <code>(unknown)</code> are normal. The broker
+  has just restarted the standby instance, so the broker has no fresh
+  lag figures yet, and Redo Apply first has to apply the redo that
+  arrived while the database was a snapshot standby.</li>
 </ul>
+<p>Wait a few minutes (about 3 in this lab), then check the lags again:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+show database proddb_stby;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li>Intended State: APPLY-ON, Database Status: SUCCESS</li>
+<li>Transport Lag and Apply Lag: 0 seconds (or a few)</li>
+</ul>
+<p>The lags often reach 0 before the status clears. For a few minutes the
+output can show both lags at 0 seconds together with Database Status
+<code>WARNING</code> and these warnings:</p>
+<ul>
+<li><code>ORA-16853: apply lag has exceeded specified threshold</code></li>
+<li><code>ORA-16855: transport lag has exceeded specified threshold</code></li>
+</ul>
+<p>The warnings describe the lag from just after the conversion. The broker
+re-checks the warnings on a periodic health check, so the warnings stay
+until the next check. Run the box again every minute until Database
+Status is <code>SUCCESS</code>.</p>
+<p>If Apply Lag is still <code>(unknown)</code> or growing after a few minutes, check
+Redo Apply on prod2 with the step 2 box in section 8.3.</p>
 <p><strong>Why convert back promptly:</strong> while it's a snapshot standby, the
 standby <em>isn't</em> protecting you. Redo piles up unapplied, and a failover
 would first have to apply all of it.</p>
@@ -4265,6 +4479,8 @@ directly. This guide doesn't need that, so it doesn't use it.</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 set lines 200 pages 100
 alter session set container = pdb1;
+drop table if exists dgtest.load_test purge;
+-- lets the box be run again
 create table dgtest.load_test as
   select level id, rpad('x', 500, 'x') pad from dual connect by level &lt;= 1000000;
 insert into dgtest.load_test select * from dgtest.load_test;
@@ -4284,10 +4500,51 @@ EOF
 </code></pre></div>
 <p>What to look for:</p>
 <ul>
-<li><code>show database proddb_stby</code>: transport and apply lag</li>
+<li><code>show database proddb_stby</code>: Transport Lag and Apply Lag stay at 0
+  seconds, or rise for a few seconds and return to 0 within a minute of
+  the load stopping. Either result is a pass.</li>
 </ul>
-<p>You should see <strong>transport lag</strong> stay near 0 and <strong>apply lag</strong> rise for a
-few seconds, then return to 0 within a minute of the load stopping.</p>
+<p><strong>Apply lag often stays at 0 in this lab.</strong> prod2 applies redo with
+several parallel processes (<code>PR01</code>, <code>PR02</code> … in section 8.3) on fast
+local disks, so Redo Apply keeps up with the load as fast as prod
+generates redo. The lag figures also count whole seconds, so a delay
+shorter than one second shows as 0.</p>
+<p><strong>Optional: make apply lag rise on purpose.</strong> Stop Redo Apply, run the
+load box again, watch Apply Lag grow while Transport Lag stays near 0,
+then start Redo Apply and watch the standby catch up. This shows that
+transport and apply are separate, and how fast prod2 works through a
+backlog.</p>
+<p>Stop Redo Apply:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+edit database proddb_stby set state = 'APPLY-OFF';
+EOF
+</code></pre></div>
+<p>Run the first box of this section again (the load box), then run the
+<code>show database proddb_stby</code> box a few times. What to look for:</p>
+<ul>
+<li>Intended State: APPLY-OFF</li>
+<li>Transport Lag: 0 seconds (or a few): redo still arrives on prod2</li>
+<li>Apply Lag: rises with every run (tens of seconds, then minutes)</li>
+</ul>
+<p>Start Redo Apply again:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+edit database proddb_stby set state = 'APPLY-ON';
+EOF
+</code></pre></div>
+<p>Run the <code>show database proddb_stby</code> box every minute. What to look for:</p>
+<ul>
+<li>Intended State: APPLY-ON</li>
+<li>Apply Lag falls back to 0 seconds as prod2 applies the backlog</li>
+<li>Database Status: <code>SUCCESS</code>. As in section 8.4, <code>ORA-16853</code> (apply lag)
+  warnings can stay for a few minutes after the lag reaches 0.</li>
+</ul>
+<p><strong>Don't leave Redo Apply off.</strong> While Redo Apply is off, the standby falls
+behind the primary, and a failover would first have to apply the whole
+backlog.</p>
 <p>Clean up on <strong>prod</strong>:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
@@ -4299,34 +4556,82 @@ EOF
 test shows whether this disk and network setup can keep up: transport lag
 that grows points at the network or the primary's archiving, and apply lag
 that grows points at the standby's disk or CPU.</p>
-<h3 id="86-gap-test-the-standby-heals-itself-dgmgrl-and-prod">8.6 Gap test: the standby heals itself (DGMGRL and prod)</h3>
-<p>Turn redo transport off, generate redo the standby will miss, then turn
-it back on:</p>
+<h3 id="86-gap-test-the-standby-heals-itself-dgmgrl-prod-and-prod2">8.6 Gap test: the standby heals itself (DGMGRL, prod and prod2)</h3>
+<p>Turn redo transport off, generate redo the standby will miss, check that
+prod2 is missing logs, then turn transport back on and watch the gap
+close.</p>
+<p>Turn redo transport off:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 edit database proddb set state = 'TRANSPORT-OFF';
+show database proddb;
 EOF
 </code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>Intended State: TRANSPORT-OFF</code>. If the output still shows
+  <code>TRANSPORT-ON</code>, the edit didn't take effect: read the error after the
+  <code>edit</code> line and don't go on, because the test needs transport off.</li>
+</ul>
+<p>Generate three archived logs that prod2 doesn't receive, and note the
+last sequence number:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
 alter system archive log current;
 alter system archive log current;
 alter system archive log current;
+select max(sequence#) from v$archived_log where dest_id = 1;
+-- e.g. 20, note it
 EOF
 </code></pre></div>
+<p>Check that prod2 is missing those logs:</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+select max(sequence#) from v$archived_log;
+-- lower than the number noted on prod (e.g. 17): the gap
+EOF
+</code></pre></div>
+<p>Optionally, wait a minute or two and look at the broker's view of the
+gap:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show database proddb_stby;
-edit database proddb set state = 'TRANSPORT-ON';
 EOF
 </code></pre></div>
 <p>What to look for:</p>
 <ul>
-<li><code>show database proddb_stby</code>: transport lag growing; WARNING is expected</li>
+<li>Transport Lag: grows with each run (a minute or more), and Database
+  Status may show <code>WARNING</code>.</li>
 </ul>
-<p>Within a minute or two:</p>
+<p>The broker refreshes the lag figures about once a minute (the
+"computed N seconds ago" text shows the age), so a <code>show database</code> run
+straight after the log switches still shows 0 seconds. The sequence
+check on prod2 is the reliable proof of the gap.</p>
+<p>Turn redo transport back on:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+edit database proddb set state = 'TRANSPORT-ON';
+EOF
+</code></pre></div>
+<p>Within a minute or two, check that the gap has closed:</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+select max(sequence#) from v$archived_log where applied = 'YES';
+-- the number noted on prod (or higher)
+select thread#, low_sequence#, high_sequence# from v$archive_gap;
+-- no rows selected
+EOF
+</code></pre></div>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+set lines 200 pages 100
+select dest_id, status, gap_status from v$archive_dest_status where dest_id = 2;
+-- 2  VALID  NO GAP
+EOF
+</code></pre></div>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
@@ -4337,15 +4642,10 @@ EOF
 <p>What to look for:</p>
 <ul>
 <li><code>show configuration</code>: SUCCESS again</li>
-<li><code>show database proddb_stby</code>: transport and apply lag back to 0</li>
+<li><code>show database proddb_stby</code>: Transport Lag and Apply Lag back to 0.
+  As in section 8.4, lag warnings can stay for a few minutes after the
+  lags reach 0.</li>
 </ul>
-<p>On <strong>prod</strong>:</p>
-<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
-set lines 200 pages 100
-select dest_id, status, gap_status from v$archive_dest_status where dest_id = 2;
--- VALID  NO GAP
-EOF
-</code></pre></div>
 <p><strong>Why this matters:</strong> in real life the network drops, or the standby
 is rebooted, and archived logs pile up on the primary. When transport
 resumes, the primary sends the missing logs, and the standby can also ask
@@ -4434,9 +4734,55 @@ load off the primary.</p>
 <p>On <strong>prod2</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ adrci exec=&quot;set home diag/rdbms/proddb_stby/proddb_stby; show alert -p \&quot;message_text like '%ORA-%'\&quot; -term&quot; | tail -20
 </code></pre></div>
-<p>Errors from the gap test (8.6) and the snapshot standby conversion (8.4)
-are expected around those times. Anything <strong>else</strong> needs explaining, and
-the oldest one comes first. See the Common Issues guide.</p>
+<p>Errors from the tests in this section are expected around the times
+you ran the tests. Match each error's timestamp to a test:</p>
+<table>
+<thead>
+<tr>
+<th>Error</th>
+<th>Where</th>
+<th>When and why</th>
+<th>Harmless when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ORA-03113: end-of-file on communication channel</code> / <code>ORA-03135: connection lost contact</code>, in a <code>tt0n</code> trace file</td>
+<td>prod</td>
+<td>The redo transport process (<code>TT0n</code>) lost the connection while prod2 restarted: the snapshot conversions in 8.4, or Redo Apply or transport being turned off and on in 8.5 and 8.6.</td>
+<td>The errors stop after the restart, and <code>v$archive_dest_status</code> for <code>dest_id = 2</code> on prod shows <code>VALID</code>, no error, <code>NO GAP</code>.</td>
+</tr>
+<tr>
+<td><code>ORA-01186</code>, <code>ORA-01157</code>, <code>ORA-01110</code> for a temp file (<code>o1_mf_temp_%u_.tmp</code>, file numbers 201 and up)</td>
+<td>prod2</td>
+<td>The RMAN duplicate doesn't copy temp files, so the control file lists temp files that don't exist yet. The database checks the files when the database opens, here as a snapshot standby in 8.4.</td>
+<td>Only temp files are named (<code>.tmp</code>, file numbers 201 and up), never a datafile. Oracle creates the temp files when the database opens; a mounted standby doesn't use temp files.</td>
+</tr>
+<tr>
+<td><code>ORA-16037: user requested cancel of managed recovery operation</code></td>
+<td>prod2</td>
+<td>Redo Apply was stopped on purpose: the snapshot conversion in 8.4, or <code>APPLY-OFF</code> in 8.5.</td>
+<td><code>show database proddb_stby</code> shows <code>Intended State: APPLY-ON</code> afterwards.</td>
+</tr>
+<tr>
+<td><code>ORA-65019: pluggable database PDB1 already open</code></td>
+<td>prod2</td>
+<td><code>alter pluggable database pdb1 open</code> in 8.4, when the snapshot standby had already opened <code>pdb1</code>.</td>
+<td>Always.</td>
+</tr>
+</tbody>
+</table>
+<p>Check that transport is healthy now:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+set lines 200 pages 100
+select dest_id, status, error, gap_status
+from v$archive_dest_status where dest_id = 2;
+-- 2  VALID  (no error)  NO GAP
+EOF
+</code></pre></div>
+<p>Anything <strong>else</strong> in either alert log needs explaining, and the oldest
+error comes first. See the Common Issues guide.</p>
 <h3 id="89-final-checklist-and-snapshot">8.9 Final checklist and snapshot</h3>
 <table>
 <thead>
@@ -4481,8 +4827,8 @@ the oldest one comes first. See the Common Issues guide.</p>
 <tr>
 <td>Data reached standby</td>
 <td>prod2</td>
-<td><code>current_scn</code> (8.3)</td>
-<td>Past the primary's SCN noted before the commit</td>
+<td><code>v$archived_log</code> applied sequence (8.3)</td>
+<td>The sequence archived on prod after the commit</td>
 </tr>
 <tr>
 <td>Gap healing</td>
@@ -4611,6 +4957,12 @@ restored.</p>
 <td>The observer fails over automatically</td>
 <td>Bounded by the lag limit</td>
 <td>Reinstated automatically</td>
+</tr>
+<tr>
+<td>9.8 Planned maintenance with FSFO</td>
+<td>Turn FSFO off first, so the observer doesn't fail over</td>
+<td>None</td>
+<td>—</td>
 </tr>
 </tbody>
 </table>
@@ -4750,6 +5102,9 @@ PDB1_RW =
 EOF
 oracle$ tnsping PDB1_RW                         # OK (n msec)
 </code></pre></div>
+<p><code>tnsping</code> only proves that a listener answers on the first address. The
+check doesn't log in, and doesn't check that <code>pdb1_rw</code> is running, so
+<code>OK</code> here doesn't prove the connection test below will work.</p>
 <p>The <code>grep -q ... ||</code> adds the alias only if it isn't there yet, so running
 the box twice doesn't create a duplicate entry.</p>
 <p><strong>Why each setting is there:</strong> a plain alias with one address works only
@@ -4853,9 +5208,23 @@ select username, account_status from dba_users where username = 'DGTEST';
 EOF
 </code></pre></div>
 <p>If no row comes back, run the section 4.5 boxes on <strong>prod2</strong> instead of
-prod. If the user is there but the password is wrong, reset it in <code>pdb1</code>
-on <strong>prod2</strong> with <code>alter user dgtest identified by "&lt;new password&gt;";</code>.
-Either change reaches prod through redo.</p>
+prod. The new user reaches prod through redo.</p>
+<p>If <code>DGTEST</code> is there (<code>OPEN</code>, or <code>LOCKED</code> after several failed logins)
+and the connection test still fails with <code>ORA-01017</code>, the password typed
+now doesn't match the password from section 4.5. Set the password again
+from <code>DGPW</code>, and unlock the account, in <code>pdb1</code> on <strong>prod2</strong> (the current
+primary). The change reaches prod through redo.</p>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ read -rsp 'dgtest password (new): ' DGPW; echo
+</code></pre></div>
+<p>On <strong>prod2</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;EOF
+alter session set container = pdb1;
+alter user dgtest identified by &quot;${DGPW:?is not set, run the password box first}&quot; account unlock;
+-- User altered.
+EOF
+</code></pre></div>
+<p>Then run the connection test again. Use the same <code>DGPW</code> in 9.4.</p>
 <p>After the switchback in 9.4, the same test returns <code>proddb</code>.</p>
 <h3 id="94-switchback-prod-becomes-the-primary-again">9.4 Switchback: prod becomes the primary again</h3>
 <p>On <strong>prod2</strong>:</p>
@@ -5114,7 +5483,8 @@ detach and get the <code>host$</code> prompt back, then run the next box.</p>
 <p>On the <strong>KVM host</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ [ &quot;$(virsh domstate obs)&quot; = &quot;shut off&quot; ] &amp;&amp; virsh start obs
                     # only needed if you pressed Ctrl+] before the install finished; otherwise does nothing
-host$ ping -c2 obs.dg.lab &amp;&amp; ssh root@obs.dg.lab hostname    # obs.dg.lab
+host$ ping -c2 obs.dg.lab &amp;&amp; ssh-keyscan -t ed25519 obs.dg.lab 2&gt;/dev/null   # one &quot;obs.dg.lab ssh-ed25519 ...&quot; line
+host$ virsh console obs                        # press Enter for &quot;obs login:&quot;, log in as root
 </code></pre></div>
 <h4 id="prepare-obs-and-install-the-software">Prepare obs and install the software</h4>
 <p>These are the steps from sections 2.5 and 3, cut down for a server that
@@ -5136,7 +5506,7 @@ root# passwd oracle                            # set the oracle OS password; sud
 root# reboot
 </code></pre></div>
 <p>As on prod and prod2 (section 2.5, step 1), this is the only <code>root</code> box
-on obs. After the reboot, log in as <code>oracle</code> and check that <code>sudo</code> works:</p>
+on obs. Press <code>Ctrl+]</code> after the reboot to get the <code>host$</code> prompt back. After the reboot, log in as <code>oracle</code> and check that <code>sudo</code> works:</p>
 <p>On the <strong>KVM host</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ ssh oracle@obs.dg.lab
 </code></pre></div>
@@ -5162,8 +5532,11 @@ oracle$ source ~/.bash_profile
 <p>On <strong>obs</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ mkdir -p $ORACLE_HOME &amp;&amp; cd $ORACLE_HOME &amp;&amp; unzip -q /u01/stage/&lt;DB_ZIP&gt;
 </code></pre></div>
-<p><em>(Optional)</em> Replace the bundled OPatch with the latest one, as on prod
-and prod2 (section 3.3). Copy the zip:</p>
+<p><em>(Only if you're going to install a patch on obs)</em> Replace the bundled
+OPatch with the latest one, as on prod and prod2 (section 3.3). <strong>Not
+needed with the gold image:</strong> the gold image (section 3.1) already
+includes the RU, so this lab installs no patch on obs. Skip to <strong>Check
+the clock source</strong> below. Copy the zip:</p>
 <p>On the <strong>KVM host</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ scp &lt;OPATCH_ZIP&gt; oracle@obs.dg.lab:/u01/stage/
 </code></pre></div>
@@ -5173,11 +5546,11 @@ and prod2 (section 3.3). Copy the zip:</p>
 oracle$ unzip -q /u01/stage/&lt;OPATCH_ZIP&gt; -d $ORACLE_HOME
 oracle$ $ORACLE_HOME/OPatch/opatch version     # the same version as on prod and prod2
 </code></pre></div>
-<p><em>Why it's optional:</em> obs only runs <code>DGMGRL</code> as the observer. Nothing in
-this lab patches its home, and the observer works with the OPatch that
-comes in the image. Install the latest OPatch if you plan to apply an RU
-to obs later, for example to keep it at the same patch level as prod and
-prod2. New RUs often need a newer OPatch than the one in the image.</p>
+<p><em>Why only for a patch:</em> OPatch is the tool that installs patches. obs
+only runs <code>DGMGRL</code> as the observer, and the observer doesn't use OPatch.
+Install the latest OPatch only when you apply an RU or one-off patch to
+obs, for example to keep obs at the same patch level as prod and prod2.
+New RUs often need a newer OPatch than the one in the image.</p>
 <p><strong>Check the clock source</strong> before the prerequisite checks, as on prod and
 prod2 (section 3.5). Otherwise they fail with <code>PRVE-10350</code> (Expected
 <code>tsc</code>, Found <code>kvm-clock</code>).</p>
@@ -5282,21 +5655,30 @@ connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 start observer obs1 file is '/home/oracle/fsfo_obs1.dat' logfile is '/home/oracle/fsfo_obs1.log';
 EOF
 </code></pre></div>
-<p>Detach with <code>Ctrl+B</code>, <code>D</code>. Then, from any other <code>oracle</code> shell with
+<p>Detach with <code>Ctrl+B</code>, <code>d</code> (see <a href="#working-in-tmux">Working in <code>tmux</code></a>). Then, from any other <code>oracle</code> shell with
 <code>SYSPW</code> set:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
 show fast_start failover;
+show observer;
 show configuration;
 EOF
 </code></pre></div>
 <p>What to look for:</p>
 <ul>
-<li><code>show fast_start failover</code>: Fast-Start Failover: Enabled in Potential Data Loss Mode (MaxPerformance); Threshold 30 seconds, Lag Limit 30 seconds, Observer obs1, Target proddb_stby</li>
-<li><code>show fast_start failover</code>: <code>Observer: obs1</code> means the observer is connected. If it shows <code>(none)</code>, the observer isn't running (check its log on obs).</li>
-<li><code>show configuration</code>: <code>proddb_stby - (*) Physical standby database</code> (the <code>(*)</code> marks the Fast-Start Failover target); Fast-Start Failover: Enabled in Potential Data Loss Mode; Configuration Status SUCCESS</li>
+<li><code>show fast_start failover</code>: Fast-Start Failover: Enabled in Potential Data Loss Mode (MaxPerformance); Threshold 30 seconds, Lag Limit 30 seconds, Observer obs1, Active Target proddb_stby. <code>Observer: obs1</code> shows the registered observer; <code>(none)</code> means no observer has started (check the observer log on obs).</li>
+<li><code>show observer</code>: obs1 on host obs.dg.lab, with <code>Last Ping to Primary</code> and <code>Last Ping to Target</code> a few seconds ago. That proves the observer is running and reaches both databases.</li>
+<li><code>show configuration</code>: <code>proddb_stby - (*) Physical standby database</code> (the <code>(*)</code> marks the Fast-Start Failover target); Fast-Start Failover: Enabled in Potential Data Loss Mode; Configuration Status SUCCESS.</li>
 </ul>
+<p><code>show configuration</code> can still show <code>Warning: ORA-16819: fast-start
+failover observer not started</code> and Configuration Status <code>WARNING</code> for a
+minute or two after the observer starts. The text after the status
+gives the age, for example <code>(status updated 58 seconds ago)</code>: the broker
+refreshes the configuration status periodically, so the warning
+describes the time before the observer started. If <code>show observer</code>
+shows recent pings, run the box again after a minute; the status
+changes to <code>SUCCESS</code>.</p>
 <p><strong>Test it:</strong></p>
 <p>On the <strong>KVM host</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">host$ virsh destroy prod                    # power off the primary
@@ -5354,11 +5736,35 @@ EOF
 <p>What to look for:</p>
 <ul>
 <li><code>switchover to proddb</code>: Switchover succeeded, new primary is "proddb"</li>
-<li><code>show configuration</code>: <code>proddb - Primary database</code>, <code>proddb_stby - (*) Physical standby database</code>, SUCCESS (allow a minute for the warnings to clear)</li>
+<li><code>show configuration</code>: <code>proddb - Primary database</code>, <code>proddb_stby - (*) Physical standby database</code></li>
 </ul>
-<p><strong>Turn FSFO off</strong> when you're done with it, or before any maintenance
-where the primary will be unreachable on purpose. Otherwise the
-observer will fail over in the middle of your maintenance:</p>
+<p>Straight after the switchover, <code>show configuration</code> usually shows
+<code>Warning: ORA-16824: Multiple warnings, including fast-start
+failover-related warnings, detected for the database</code> on proddb, and
+Configuration Status <code>WARNING</code>. The broker has just restarted
+proddb_stby as the standby: Redo Apply is still starting, and the
+observer hasn't yet confirmed the new target. Wait a minute or two, then
+check again:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+show configuration;
+show database proddb;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>show configuration</code>: Configuration Status <code>SUCCESS</code>, no warnings.</li>
+<li><code>show database proddb</code>: if a warning is still listed, the specific
+  errors under <code>Database Warning(s)</code> say what's left. For example,
+  <code>ORA-16829</code> (lagging) clears once proddb_stby's apply lag is under the
+  30-second <code>FastStartFailoverLagLimit</code>, and <code>ORA-16819</code>/<code>ORA-16820</code>
+  mean the observer has stopped (check <code>show observer</code>).</li>
+</ul>
+<p>Run the box again every minute until the status is <code>SUCCESS</code>.</p>
+<p><strong>Turn FSFO off</strong> when you're done with FSFO, or before any maintenance
+(section 9.8 covers maintenance in detail). Otherwise the observer will
+fail over in the middle of your maintenance:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
 connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
@@ -5366,7 +5772,196 @@ disable fast_start failover;
 stop observer obs1;
 EOF
 </code></pre></div>
-<h3 id="98-back-to-the-starting-point">9.8 Back to the starting point</h3>
+<h3 id="98-prevent-an-accidental-failover-during-planned-maintenance">9.8 Prevent an accidental failover during planned maintenance</h3>
+<p>This section matters only while Fast-Start Failover (FSFO) is enabled
+(section 9.7). Without FSFO, a failover happens only when someone runs
+<code>failover to</code> in DGMGRL, as in 9.5.</p>
+<p>With FSFO enabled, the observer can't tell a planned outage from a real
+one. By default, the observer fails over when <strong>neither the observer nor
+the standby can reach the primary</strong> for longer than
+<code>FastStartFailoverThreshold</code> (30 seconds in this lab). The observer then
+makes prod2 the primary, and prod needs a reinstate (9.6) before prod can
+rejoin the configuration.</p>
+<p><strong>What triggers a failover in this lab, and what doesn't:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>With FSFO enabled</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>shutdown immediate</code> (or <code>normal</code>, <code>transactional</code>) on prod</td>
+<td>No failover</td>
+<td>Oracle's broker documentation says FSFO isn't attempted for these shutdown types. The broker records the clean shutdown, and no failover happens until prod and prod2 are connected again.</td>
+</tr>
+<tr>
+<td><code>shutdown abort</code> on prod</td>
+<td><strong>Failover</strong></td>
+<td>An abort looks the same as a crash of the primary instance.</td>
+</tr>
+<tr>
+<td><code>virsh destroy prod</code>, <code>virsh reboot prod</code>, or a reboot inside prod while the database is open</td>
+<td><strong>Failover</strong></td>
+<td>The instance disappears without a clean shutdown. 9.7 uses <code>virsh destroy</code> on purpose to test FSFO.</td>
+</tr>
+<tr>
+<td><code>virsh suspend prod</code>, or the KVM host suspends or pauses prod, for more than 30 seconds</td>
+<td><strong>Failover</strong></td>
+<td>The observer and prod2 can't reach prod for longer than the threshold. After prod resumes, prod needs a reinstate (9.6).</td>
+</tr>
+<tr>
+<td>Restarting the <code>dglab</code> network, or a firewall change that blocks port 1521 to prod</td>
+<td><strong>Failover</strong></td>
+<td>Same as above: prod is unreachable from obs and prod2.</td>
+</tr>
+<tr>
+<td>Taking prod2 <strong>and</strong> obs down together (for example, a hard power-off of both VMs)</td>
+<td><strong>prod can shut itself down</strong></td>
+<td>With <code>FastStartFailoverPmyShutdown = TRUE</code> (the default), a primary that is stalled and has lost contact with both the observer and the target for longer than the threshold shuts down. This protects against split brain, but stops the primary you meant to keep running.</td>
+</tr>
+<tr>
+<td>A clean <code>shutdown immediate</code> of prod2</td>
+<td>No failover</td>
+<td>The same rule as for prod: a normal shutdown of the standby doesn't trigger FSFO.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The rule for this lab:</strong> turn FSFO off before <strong>any</strong> planned work on
+prod, prod2, obs, the <code>dglab</code> network or the KVM host, and turn FSFO on
+again afterwards. Clean shutdowns alone are safe only when every step
+goes exactly as planned. One <code>shutdown abort</code>, one hung shutdown followed
+by <code>virsh destroy</code>, or one snapshot taken in the wrong order, and the
+observer fails over in the middle of the maintenance.</p>
+<p><strong>What to use for each kind of maintenance:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Maintenance</th>
+<th>Do this</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Patch or restart the <strong>primary</strong> database, or reboot prod</td>
+<td>Turn FSFO off, then switch over (9.2) so prod2 is the primary while prod is down. Switch back (9.4) afterwards. Applications see one short pause instead of an outage.</td>
+</tr>
+<tr>
+<td>Patch, restart or rebuild the <strong>standby</strong> (prod2)</td>
+<td>Turn FSFO off. prod keeps running as the primary, and redo catches up when prod2 is back.</td>
+</tr>
+<tr>
+<td>Restart or rebuild <strong>obs</strong></td>
+<td>Turn FSFO off and stop the observer first.</td>
+</tr>
+<tr>
+<td>Restart the KVM host, take VM snapshots, or work on the <code>dglab</code> network</td>
+<td>Turn FSFO off and stop the observer, then shut down the databases cleanly and take the snapshots as in 8.9.</td>
+</tr>
+</tbody>
+</table>
+<h4 id="before-the-maintenance-turn-fsfo-off">Before the maintenance: turn FSFO off</h4>
+<p>Set the SYS password in this shell:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ read -rsp 'SYS password: ' SYSPW; echo
+</code></pre></div>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+show configuration;
+disable fast_start failover;
+stop observer obs1;
+show fast_start failover;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>show configuration</code>: Configuration Status <code>SUCCESS</code> before anything is changed. If the status is <code>WARNING</code> or <code>ERROR</code>, find out why first (Common Issues stage F to H).</li>
+<li><code>disable fast_start failover</code>: Disabled.</li>
+<li><code>stop observer obs1</code>: Observer stopped. The observer doesn't stop at once: allow a few seconds. The <code>dgmgrl</code> command in the <code>observer</code> <code>tmux</code> session on obs should then return to the shell prompt.</li>
+<li><code>show fast_start failover</code>: <code>Fast-Start Failover: Disabled</code>.</li>
+</ul>
+<p>Check the same setting from the database itself:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ sqlplus -s / as sysdba &lt;&lt;'EOF'
+select fs_failover_mode, fs_failover_status, fs_failover_observer_present from v$database;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>FS_FAILOVER_STATUS</code>: <code>DISABLED</code>.</li>
+<li><code>FS_FAILOVER_OBSERVER_PRESENT</code>: <code>NO</code> once the observer has stopped.</li>
+</ul>
+<p><strong>Why <code>disable</code> and <code>stop observer</code> both:</strong> <code>stop observer</code> alone
+doesn't disable FSFO (the DGMGRL reference says so). With FSFO still
+enabled and no observer, the broker reports observer warnings (Common
+Issues stage H), and an observer started later would resume watching in
+the middle of the work. <code>disable fast_start failover</code> prevents the
+observer from initiating a failover. Doing both makes the state obvious:
+FSFO <code>Disabled</code>, no observer.</p>
+<p><strong>If prod can't reach prod2:</strong> <code>disable fast_start failover</code> without
+<code>FORCE</code> needs the primary and the target connected, and then turns FSFO
+off on every member. <code>disable fast_start failover force</code> exists for a
+broken connection, but turns FSFO off <strong>only on the database DGMGRL is
+connected to</strong>. Oracle's reference warns that <code>FORCE</code> on a disconnected
+primary doesn't stop the observer from failing over. Fix the connection
+between prod and prod2 first (Common Issues stage G), then disable FSFO
+without <code>FORCE</code>.</p>
+<h4 id="do-the-maintenance">Do the maintenance</h4>
+<p>Follow the row for your kind of maintenance in the table above. Shut
+databases down with <code>shutdown immediate</code>, never <code>shutdown abort</code>, even
+with FSFO off: an abort means instance recovery at the next startup.</p>
+<h4 id="after-the-maintenance-turn-fsfo-on-again">After the maintenance: turn FSFO on again</h4>
+<p>Start the VMs, listeners and databases you stopped (9.9 lists the
+startup steps), and switch back to the original roles if you switched
+over. Then check the configuration before turning FSFO on:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+show configuration;
+enable fast_start failover;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>show configuration</code>: <code>proddb - Primary database</code>, <code>proddb_stby - Physical standby database</code>, Configuration Status <code>SUCCESS</code>. If prod2 is still catching up, wait a minute and run the box again before <code>enable</code>.</li>
+<li><code>enable fast_start failover</code>: Enabled in Potential Data Loss Mode.</li>
+</ul>
+<p>Start the observer again, in the same way as in 9.7:</p>
+<p>On <strong>obs</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ tmux new -s observer                  # or tmux attach -t observer, if the session still exists
+</code></pre></div>
+<p>On <strong>obs</strong>, inside <code>tmux</code>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ read -rsp 'SYS password: ' SYSPW; echo
+</code></pre></div>
+<p>On <strong>obs</strong>, inside <code>tmux</code>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+start observer obs1 file is '/home/oracle/fsfo_obs1.dat' logfile is '/home/oracle/fsfo_obs1.log';
+EOF
+</code></pre></div>
+<p>Detach with <code>Ctrl+B</code>, <code>d</code>, then check:</p>
+<p>On <strong>prod</strong>:</p>
+<div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
+connect sys/${SYSPW:?is not set, run the password box first}@PRODDB
+show fast_start failover;
+show configuration;
+EOF
+</code></pre></div>
+<p>What to look for:</p>
+<ul>
+<li><code>show fast_start failover</code>: Enabled; <code>Observer: obs1</code>; <code>Target: proddb_stby</code>.</li>
+<li><code>show configuration</code>: <code>proddb_stby - (*) Physical standby database</code>; Fast-Start Failover: Enabled; Configuration Status <code>SUCCESS</code>.</li>
+</ul>
+<p><strong>If a failover happened anyway:</strong> prod2 is now the primary, and
+<code>show configuration</code> reports that proddb needs to be reinstated
+(<code>ORA-16661</code>). Start prod to <code>MOUNT</code> and reinstate proddb (9.6), then
+switch back (9.4). With FSFO enabled and the observer running, the
+observer may reinstate proddb by itself once prod is mounted, as in
+9.7.</p>
+<h3 id="99-back-to-the-starting-point">9.9 Back to the starting point</h3>
 <p>After this section, the lab should be back in its original roles:</p>
 <p>On <strong>prod</strong>:</p>
 <div class="code"><button class="copy" type="button">Copy code</button><pre><code class="language-bash">oracle$ dgmgrl -silent &lt;&lt;EOF
@@ -5779,6 +6374,10 @@ function clean(t){
     var isDg=/^\s*DGMGRL>/.test(l); l=l.replace(PROMPT,''); if(isDg)l=l.replace(/\s+#\s.*$/,''); return l.replace(/\s+$/,'');
   }).join('\n');
 }
+document.querySelectorAll('.toc .tocbtns button').forEach(function(b){
+  b.addEventListener('click',function(){var o=b.dataset.toc==='open';
+    document.querySelectorAll('.toc ul.toc1 details').forEach(function(d){d.open=o});});
+});
 document.querySelectorAll('.code').forEach(function(box){
   var btn=box.querySelector('.copy'), code=box.querySelector('code');
   btn.addEventListener('click',function(){

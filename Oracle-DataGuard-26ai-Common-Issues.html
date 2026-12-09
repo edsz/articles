@@ -35,11 +35,20 @@ td code{overflow-wrap:anywhere;word-break:normal}
 body.wide main{max-width:1500px}
 body.wide table{display:table;table-layout:auto}
 body.wide td:first-child{min-width:14em}
+.toc>details>summary{font-weight:600;cursor:pointer}
+.toc .tocbtns{margin:.4em 0 .2em}
+.toc .tocbtns button{font:12px system-ui,sans-serif;padding:2px 10px;margin-right:6px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
+.toc ul.toc1{list-style:none;padding-left:0}
+.toc ul.toc1>li{margin:.15em 0}
+.toc ul.toc1>li>details>summary{cursor:pointer}
+.toc ul.toc1>li.leaf{padding-left:1.1em}
+.toc ul.toc2{margin:.2em 0 .4em;padding-left:2.2em}
+.toc ul.toc2 li{margin:.1em 0}
 </style></head>
 <body class="wide"><main>
 <h1 id="oracle-data-guard-26ai-common-issues">Oracle Data Guard 26ai — Common Issues</h1>
-<p class="meta">Written by Ed Spotnitz · Updated 2026-12-08</p>
-<nav class="toc"><strong>Contents</strong><ul><li><a href="#how-to-troubleshoot">How to troubleshoot</a></li><li><a href="#a-kvm-host-and-vms">A. KVM host and VMs</a></li><li><a href="#b-oracle-software-install">B. Oracle software install</a></li><li><a href="#c-creating-the-primary-dbca">C. Creating the primary (DBCA)</a></li><li><a href="#d-primary-prep-and-oracle-net">D. Primary prep and Oracle Net</a></li><li><a href="#e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</a></li><li><a href="#f-data-guard-broker">F. Data Guard broker</a></li><li><a href="#g-redo-transport-and-apply-day-to-day">G. Redo transport and apply (day to day)</a></li><li><a href="#h-switchover-failover-reinstate-fsfo">H. Switchover, failover, reinstate, FSFO</a></li><li><a href="#i-snapshots-and-vm-operations">I. Snapshots and VM operations</a></li><li><a href="#error-code-index">Error code index</a></li></ul></nav>
+<p class="meta">Written by Ed Spotnitz · Updated 2026-12-09</p>
+<nav class="toc"><details open><summary>Contents</summary><div class="tocbtns"><button type="button" data-toc="open">Expand all</button><button type="button" data-toc="close">Collapse all</button></div><ul class="toc1"><li><details><summary><a href="#how-to-troubleshoot">How to troubleshoot</a></summary><ul class="toc2"><li><a href="#where-to-look">Where to look</a></li></ul></details></li><li class="leaf"><a href="#a-kvm-host-and-vms">A. KVM host and VMs</a></li><li class="leaf"><a href="#b-oracle-software-install">B. Oracle software install</a></li><li class="leaf"><a href="#c-creating-the-primary-dbca">C. Creating the primary (DBCA)</a></li><li class="leaf"><a href="#d-primary-prep-and-oracle-net">D. Primary prep and Oracle Net</a></li><li class="leaf"><a href="#e-rman-duplicate-building-the-standby">E. RMAN duplicate (building the standby)</a></li><li class="leaf"><a href="#f-data-guard-broker">F. Data Guard broker</a></li><li class="leaf"><a href="#g-redo-transport-and-apply-day-to-day">G. Redo transport and apply (day to day)</a></li><li class="leaf"><a href="#h-switchover-failover-reinstate-fsfo">H. Switchover, failover, reinstate, FSFO</a></li><li class="leaf"><a href="#i-snapshots-and-vm-operations">I. Snapshots and VM operations</a></li><li class="leaf"><a href="#error-code-index">Error code index</a></li></ul></details></nav>
 <p>Symptom → cause → fix tables for the two-server lab built in the
 <a href="Oracle-DataGuard-26ai-HowTo.html">How-To guide</a>. Problems are grouped by the
 <strong>stage where they first show up</strong>, which matches the How-To sections. Every
@@ -275,13 +284,25 @@ hour.)</p>
 <td>After <code>virt-install</code> finishes, <code>virsh list --all</code> shows the new VM <code>shut off</code></td>
 <td>During the install the VM is set to power off instead of rebooting. <code>virt-install</code> restarts it only if you stayed attached to the console; if you pressed <code>Ctrl+]</code>, it stays off. Nothing is wrong with the install.</td>
 <td><code>host$ virsh start &lt;vm&gt;</code> (How-To 2.4, or 9.7 for obs).</td>
-<td><code>host$ virsh domstate &lt;vm&gt;</code> shows <code>running</code>, and <code>ssh root@&lt;vm&gt;.dg.lab hostname</code> works (KVM host).</td>
+<td><code>host$ virsh domstate &lt;vm&gt;</code> shows <code>running</code>, and <code>ssh-keyscan -t ed25519 &lt;vm&gt;.dg.lab</code> prints a key line (KVM host).</td>
 </tr>
 <tr>
 <td>After <code>virt-install</code> finishes, the next host command doesn't work: typing gives a <code>login:</code> prompt or odd output, and <code>virsh</code> or <code>ping</code> never runs</td>
 <td><code>virt-install --console pty</code> leaves your terminal attached to the VM's serial console after the install reboots it. What you type goes to the VM, not the host.</td>
 <td>Press <code>Ctrl+]</code> to detach, then run the command again. Reattach later with <code>virsh console &lt;vm&gt;</code>.</td>
 <td>The prompt is <code>host$</code> again; <code>virsh list</code> shows the VM <code>running</code> (KVM host).</td>
+</tr>
+<tr>
+<td><code>ssh root@prod.dg.lab</code> says "Permission denied, please try again" for the correct root password, then "Permission denied (publickey,gssapi-keyex,gssapi-with-mic,password)"</td>
+<td>Oracle Linux 9 doesn't allow <code>root</code> to log in over SSH with a password: the <code>sshd</code> default is <code>PermitRootLogin prohibit-password</code>, and the kickstart <code>rootpw</code> line doesn't change the default. The password is fine.</td>
+<td>Log in as <code>root</code> on the serial console instead: <code>host$ virsh console prod</code> (or <code>prod2</code>, <code>obs</code>), press Enter, log in, and press <code>Ctrl+]</code> to detach afterwards (How-To 2.5 step 1). After step 1, log in as <code>oracle</code> over SSH and use <code>sudo</code>.</td>
+<td>The console login works; after step 1, <code>host$ ssh oracle@prod.dg.lab</code> logs in and <code>oracle$ sudo sshd -T \| grep -i permitrootlogin</code> prints <code>permitrootlogin without-password</code> (that VM).</td>
+</tr>
+<tr>
+<td><code>virsh console prod</code> fails with "error: operation failed: Active console session exists for this domain"</td>
+<td>Only one client can attach to a VM's serial console at a time. Another terminal is still attached: usually the <code>virt-install</code> terminal, an earlier <code>virsh console</code> that was never detached with <code>Ctrl+]</code>, or a <code>virt-manager</code> window open on the VM (<code>virt-manager</code> holds the serial console while the window is open).</td>
+<td>Press <code>Ctrl+]</code> in the other terminal or close the VM's <code>virt-manager</code> window, or take the console over: <code>host$ virsh console prod --force</code> (disconnects the other session). Press Enter for the <code>login:</code> prompt.</td>
+<td><code>host$ virsh console prod</code> shows <code>prod login:</code> after Enter (KVM host).</td>
 </tr>
 <tr>
 <td>On the KVM host, <code>ping</code> or <code>ssh</code> says "obs.dg.lab: Name or service not known" (or <code>prod</code>/<code>prod2</code>), although the VM is running and its IP answers</td>
@@ -364,7 +385,7 @@ hour.)</p>
 <tr>
 <td><code>sudo</code> says "oracle is not in the sudoers file. This incident will be reported."</td>
 <td><code>oracle</code> isn't in the <code>wheel</code> group (How-To 2.5 step 1 was skipped or ran before the guide added <code>usermod</code>), or the login session started before <code>oracle</code> joined <code>wheel</code>.</td>
-<td>Log in as <code>root</code> (<code>host$ ssh root@prod.dg.lab</code>, or the VM that reported the error), run <code>root# usermod -aG wheel oracle</code>, then log out of every <code>oracle</code> session and log in again.</td>
+<td>Log in as <code>root</code> on the serial console (<code>host$ virsh console prod</code>, or the VM that reported the error; press Enter for the <code>login:</code> prompt), run <code>root# usermod -aG wheel oracle</code>, then log out of every <code>oracle</code> session and log in again.</td>
 <td><code>oracle$ id -nG</code> lists <code>wheel</code>, and <code>oracle$ sudo whoami</code> prints <code>root</code> (that VM).</td>
 </tr>
 <tr>
@@ -508,6 +529,12 @@ hour.)</p>
 <td>No saved state for <code>pdb1</code>.</td>
 <td><code>SQL&gt; alter pluggable database pdb1 open;</code> then <code>alter pluggable database pdb1 save state;</code></td>
 <td>Restart the CDB; <code>select name, open_mode from v$pdbs</code> shows <code>PDB1 READ WRITE</code> (prod).</td>
+</tr>
+<tr>
+<td><code>alter pluggable database pdb1 open</code> fails with <code>ORA-65019: pluggable database PDB1 already open</code></td>
+<td><code>pdb1</code> is already open; DBCA opens <code>pdb1</code> when DBCA creates the database. Nothing is wrong.</td>
+<td>None. Run the next statement (<code>alter pluggable database pdb1 save state</code>); in a <code>sqlplus</code> here-document the next statement runs anyway.</td>
+<td><code>select name, open_mode from v$pdbs</code> shows <code>PDB1 READ WRITE</code> (the server where the error appeared).</td>
 </tr>
 <tr>
 <td><code>ORA-12514</code> connecting to <code>PDB1</code></td>
@@ -685,6 +712,12 @@ hour.)</p>
 <td>The duplicate gets past the restore step.</td>
 </tr>
 <tr>
+<td>prod2's alert log shows <code>ORA-00313: open failed for members of log group N of thread 1</code> (often with <code>ORA-00312</code> and <code>ORA-27037</code>) near the end of the duplicate</td>
+<td>Expected. RMAN runs <code>alter database clear logfile group N</code> for each redo log group; the standby control file lists log files that don't exist on prod2 yet, so the open fails before the clear creates the file.</td>
+<td>None, when every such group is followed by <code>Completed: alter database clear logfile group N</code> and the duplicate finished. If <code>Completed</code> is missing for a group, check that <code>/u02/oradata</code> and <code>/u03/fra</code> are writable (rows above).</td>
+<td><code>grep -c 'Finished Duplicate Db' /home/oracle/dup_proddb_stby.log</code> prints 1, and <code>grep -E 'ORA-00313\|Completed: alter database clear logfile' alert_proddb_stby.log</code> shows a <code>Completed</code> line for every group (prod2).</td>
+</tr>
+<tr>
 <td><code>RMAN-06136: Oracle error from auxiliary database</code></td>
 <td>A wrapper: the real error is the <code>ORA-</code> right after it.</td>
 <td>Look up that <code>ORA-</code> in this table.</td>
@@ -699,7 +732,7 @@ hour.)</p>
 <tr>
 <td>After the duplicate, <code>v$standby_log</code> on prod2 is empty</td>
 <td>The primary had no standby redo logs when the duplicate ran.</td>
-<td>Add 4 × 1 GB standby logs on prod2 (apply is off at this point).</td>
+<td>Add 4 × 1 GB standby logs on prod2 (How-To 6.7 has the boxes: stop Redo Apply, then add the logs; the broker starts Redo Apply in How-To section 7).</td>
 <td><code>select count(*) from v$standby_log</code> is 4 (prod2).</td>
 </tr>
 <tr>
@@ -771,6 +804,12 @@ hour.)</p>
 <td><code>DGMGRL&gt; show configuration;</code> works.</td>
 </tr>
 <tr>
+<td>Right after <code>enable configuration</code>, <code>v$archive_dest_status.gap_status</code> for <code>dest_id = 2</code> on prod is <code>RESOLVABLE GAP</code></td>
+<td>Normal at first: prod generated redo during the duplicate and before transport started, so prod2 is missing a few archived logs. Gap resolution fetches the missing logs through <code>FAL_SERVER</code>.</td>
+<td>Wait a minute. If the gap stays, read both alert logs for the missing sequence numbers and check that <code>fal_server</code> on prod2 is <code>PRODDB</code>. <code>UNRESOLVABLE GAP</code>: the log is gone from prod; restore the log with RMAN on prod, or rebuild the standby (How-To 6).</td>
+<td><code>select * from v$archive_gap;</code> returns no rows (prod2), and <code>gap_status</code> is <code>NO GAP</code> (prod).</td>
+</tr>
+<tr>
 <td><code>ORA-16714</code> / <code>ORA-16792</code>: property value is inconsistent with the member setting</td>
 <td>A broker-managed parameter was changed with <code>ALTER SYSTEM</code>.</td>
 <td><code>DGMGRL&gt; show database proddb InconsistentLogXptProps;</code> (redo transport properties) and <code>DGMGRL&gt; validate database proddb_stby spfile;</code> (parameter differences) name it. Set the value back through <code>DGMGRL</code> (<code>edit database ... set property ...</code>). The older <code>InconsistentProperties</code> property isn't in 26ai: <code>show database ... InconsistentProperties</code> fails with <code>ORA-16606: unable to find property</code>.</td>
@@ -835,16 +874,40 @@ hour.)</p>
 <td><code>oracle$ tnsping PRODDB_STBY</code> from the primary server.</td>
 </tr>
 <tr>
+<td><code>ORA-03113</code> / <code>ORA-03135</code> in a <code>tt0n</code> trace file on prod, only at the times prod2 restarted (snapshot conversion, <code>APPLY-OFF</code>/<code>APPLY-ON</code>, <code>TRANSPORT-OFF</code>/<code>TRANSPORT-ON</code>)</td>
+<td>The redo transport process lost the connection while prod2 restarted. Expected.</td>
+<td>None: transport reconnects by itself.</td>
+<td><code>select dest_id, status, error, gap_status from v$archive_dest_status where dest_id = 2;</code> shows <code>VALID</code>, no error, <code>NO GAP</code> (prod).</td>
+</tr>
+<tr>
+<td>prod2's alert log shows <code>ORA-01186</code> / <code>ORA-01157</code> / <code>ORA-01110</code> for <code>o1_mf_temp_%u_.tmp</code> files (file numbers 201 and up)</td>
+<td>The RMAN duplicate doesn't copy temp files, so the standby control file lists temp files that don't exist yet. The database checks the files when the database opens (snapshot standby, or after a role change). Expected.</td>
+<td>None. Oracle creates the temp files when the database opens. If a <strong>datafile</strong> (file number below 201, not <code>.tmp</code>) is named, that's a real problem: see the <code>ORA-01111</code>/<code>ORA-01274</code> rows.</td>
+<td><code>select name from v$tempfile;</code> (prod2) lists only <code>.tmp</code> files, and the errors name no datafile.</td>
+</tr>
+<tr>
 <td>Destination error <code>ORA-03113</code> / <code>ORA-03135</code>, coming and going</td>
 <td>The network drops idle connections.</td>
 <td>Add <code>SQLNET.EXPIRE_TIME = 10</code> to <code>sqlnet.ora</code> on both servers.</td>
 <td>No new <code>ORA-03135</code> in the primary's alert log (<code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> on prod, or <code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code> on prod2 after a switchover).</td>
 </tr>
 <tr>
-<td>SCN test (How-To 8.3): <code>CURRENT_SCN</code> on prod2 is lower than the number noted on prod</td>
-<td>Apply hasn't caught up yet. On an idle primary, apply often stops a little short of the last commit until more redo arrives. Less often, apply is stopped (<code>MRP0</code> missing).</td>
-<td>Wait 10 seconds and query again. If it's still lower, run <code>alter system archive log current;</code> on prod. If that doesn't help, check <code>v$dataguard_process</code> for <code>MRP0</code> on prod2 (rows below).</td>
-<td><code>select current_scn from v$database;</code> on <strong>prod2</strong> is higher than the noted SCN.</td>
+<td>Commit test (How-To 8.3): the applied sequence on prod2 is lower than the sequence noted on prod</td>
+<td>Apply hasn't reached the log yet (usually seconds), or less often Redo Apply is stopped (<code>MRP0</code> missing) or redo isn't arriving.</td>
+<td>Wait 10 seconds and query again. If the number is still lower, check <code>v$dataguard_process</code> (<code>PR0n</code> rows <code>APPLYING_LOG</code>, <code>MRP0</code> present) and the lags on prod2.</td>
+<td><code>select max(sequence#) from v$archived_log where applied = 'YES';</code> on <strong>prod2</strong> equals the noted sequence.</td>
+</tr>
+<tr>
+<td><code>CURRENT_SCN</code> on prod2 stays below an SCN noted on prod before a commit, although transport lag and apply lag are both 0</td>
+<td>On a mounted 26ai standby, <code>v$database.current_scn</code> can trail the redo actually applied. Nothing is wrong.</td>
+<td>Compare log sequence numbers instead (How-To 8.3).</td>
+<td>The applied sequence on prod2 matches the sequence archived on prod after the commit (prod2).</td>
+</tr>
+<tr>
+<td>After a snapshot standby is converted back (How-To 8.4), <code>show database proddb_stby</code> shows Transport Lag and Apply Lag at 0 seconds but Database Status <code>WARNING</code> with <code>ORA-16853</code> and <code>ORA-16855</code></td>
+<td>The warnings describe the lag from just after the conversion. The broker re-checks warnings on a periodic health check, so the warnings can stay for a few minutes after the lags reach 0.</td>
+<td>None. Run <code>show database proddb_stby;</code> again every minute.</td>
+<td>Database Status is <code>SUCCESS</code> and the warnings are gone (<code>DGMGRL</code>, prod).</td>
 </tr>
 <tr>
 <td><code>ORA-16853: apply lag has exceeded specified threshold</code> while transport lag is 0</td>
@@ -856,7 +919,7 @@ hour.)</p>
 <td><code>ORA-16766: Redo Apply is stopped</code></td>
 <td>Apply stopped because of an error, or was left <code>APPLY-OFF</code>.</td>
 <td>Read the standby's alert log (<code>$ORACLE_BASE/diag/rdbms/proddb_stby/proddb_stby/trace/alert_proddb_stby.log</code> on prod2, or <code>$ORACLE_BASE/diag/rdbms/proddb/proddb/trace/alert_proddb.log</code> on prod after a switchover) for the error that stopped <code>MRP0</code>, fix it, then <code>DGMGRL&gt; edit database proddb_stby set state='APPLY-ON';</code></td>
-<td><code>v$dataguard_process</code> shows <code>MRP0</code> <code>APPLYING_LOG</code> or <code>WAIT_FOR_LOG</code> (standby).</td>
+<td><code>v$dataguard_process</code> shows <code>MRP0</code> (action <code>IDLE</code> is normal) and <code>PR0n</code> rows <code>APPLYING_LOG</code> (standby).</td>
 </tr>
 <tr>
 <td>No standby log is ever <code>ACTIVE</code>; apply is always one log behind</td>
@@ -987,10 +1050,22 @@ hour.)</p>
 <td><code>show fast_start failover</code> shows the observer and the target as <code>SYNCHRONIZED</code> or <code>TARGET UNDER LAG LIMIT</code>.</td>
 </tr>
 <tr>
+<td><code>show configuration</code> shows <code>Warning: ORA-16819: fast-start failover observer not started</code> and <code>WARNING</code> (<code>status updated N seconds ago</code>) just after the observer was started</td>
+<td>The configuration status is refreshed periodically, so the status still describes the time before the observer started. Expected for a minute or two.</td>
+<td>None. Confirm the observer with <code>DGMGRL&gt; show observer;</code>, then run <code>show configuration</code> again after a minute.</td>
+<td><code>show observer</code> shows <code>Last Ping to Primary</code> and <code>Last Ping to Target</code> a few seconds ago, and <code>show configuration</code> is <code>SUCCESS</code> (<code>DGMGRL</code>, any server).</td>
+</tr>
+<tr>
+<td>Straight after a switchover with FSFO enabled, <code>show configuration</code> shows <code>Warning: ORA-16824: Multiple warnings, including fast-start failover-related warnings</code> on the new primary, and <code>WARNING</code></td>
+<td>The old primary was just restarted as the standby: Redo Apply is still starting and the observer hasn't yet confirmed the new target. Expected for a minute or two.</td>
+<td>None. Wait, then run <code>show configuration</code> and <code>show database &lt;primary&gt;</code> again. The errors under <code>Database Warning(s)</code> say what's left.</td>
+<td><code>show configuration</code> is <code>SUCCESS</code> (<code>DGMGRL</code>, any server).</td>
+</tr>
+<tr>
 <td><code>ORA-16819: fast-start failover observer not started</code> / <code>ORA-16820: fast-start failover observer is no longer observing this database</code></td>
 <td>The observer process stopped, or can't reach that database.</td>
 <td>Restart it in <code>tmux</code> (How-To 9.7). Check that the observer machine reaches both databases (<code>tnsping</code>).</td>
-<td><code>show fast_start failover</code> lists <code>obs1</code> as active.</td>
+<td><code>show observer</code> shows <code>obs1</code> with <code>Last Ping to Primary</code> and <code>Last Ping to Target</code> a few seconds ago.</td>
 </tr>
 <tr>
 <td><code>ORA-16817: unsynchronized fast-start failover configuration</code> / <code>ORA-16829: fast-start failover configuration is lagging</code></td>
@@ -1000,9 +1075,15 @@ hour.)</p>
 </tr>
 <tr>
 <td>FSFO failed over during planned maintenance</td>
-<td>FSFO was still enabled when the primary was taken down on purpose.</td>
-<td>Reinstate (above). Next time, <code>DGMGRL&gt; disable fast_start failover;</code> before the maintenance.</td>
-<td><code>show fast_start failover</code> shows <code>Disabled</code> before the maintenance.</td>
+<td>FSFO was still enabled when prod became unreachable on purpose: <code>shutdown abort</code>, <code>virsh destroy</code> or <code>virsh reboot</code>, a reboot inside the VM, a suspended or paused VM, or a <code>dglab</code> network restart. (<code>shutdown immediate</code> doesn't trigger FSFO.)</td>
+<td>Reinstate (above), then switch back (How-To 9.4). Next time, <code>DGMGRL&gt; disable fast_start failover;</code> and <code>DGMGRL&gt; stop observer obs1;</code> before the maintenance, and <code>enable fast_start failover</code> plus <code>start observer</code> afterwards (How-To 9.8).</td>
+<td><code>show fast_start failover</code> shows <code>Disabled</code> before the maintenance (DGMGRL, prod).</td>
+</tr>
+<tr>
+<td>The primary (prod) shut itself down while prod2 and obs were both down, with FSFO enabled</td>
+<td><code>FastStartFailoverPmyShutdown</code> is <code>TRUE</code> (the default): a stalled primary that loses contact with both the observer and the target for longer than <code>FastStartFailoverThreshold</code> shuts down, to prevent split brain.</td>
+<td>Start prod2 and obs, then check <code>show configuration</code> and reinstate if a failover happened (How-To 9.6). Next time, turn FSFO off before taking prod2 or obs down (How-To 9.8).</td>
+<td><code>show configuration</code> is <code>SUCCESS</code> with the expected primary (DGMGRL, either server).</td>
 </tr>
 <tr>
 <td><code>start observer</code> on obs fails with <code>ORA-12154</code> / <code>ORA-12541</code>, or <code>show fast_start failover</code> shows no observer</td>
@@ -1027,7 +1108,7 @@ hour.)</p>
 <tr>
 <td>After reverting a snapshot, the configuration is in <code>ERROR</code>, the standby wants redo the primary doesn't have, or the standby is "ahead" of the primary</td>
 <td>Only <strong>one</strong> VM was reverted, or the two were reverted to <strong>different</strong> snapshots.</td>
-<td>Shut down both and revert <strong>both</strong> to the <strong>same</strong> snapshot name (How-To 9.8).</td>
+<td>Shut down both and revert <strong>both</strong> to the <strong>same</strong> snapshot name (How-To 9.9).</td>
 <td><code>DGMGRL&gt; show configuration;</code> is <code>SUCCESS</code> after starting both.</td>
 </tr>
 <tr>
@@ -1099,6 +1180,11 @@ hour.)</p>
 <td>Archiver error (recovery area full)</td>
 </tr>
 <tr>
+<td><code>ORA-00313</code>, <code>ORA-00312</code>, <code>ORA-27037</code></td>
+<td>E</td>
+<td>Redo log open failed while RMAN clears log groups (expected during duplicate)</td>
+</tr>
+<tr>
 <td><code>ORA-00845</code></td>
 <td>C</td>
 <td><code>MEMORY_TARGET</code> not supported</td>
@@ -1122,6 +1208,11 @@ hour.)</p>
 <td><code>ORA-01156</code></td>
 <td>D</td>
 <td>Recovery in progress (standby logs with apply on)</td>
+</tr>
+<tr>
+<td><code>ORA-01186</code>, <code>ORA-01157</code>, <code>ORA-01110</code></td>
+<td>G</td>
+<td>Temp file not found on the standby (expected for <code>.tmp</code> files)</td>
 </tr>
 <tr>
 <td><code>ORA-01261</code></td>
@@ -1172,6 +1263,11 @@ hour.)</p>
 <td><code>ORA-12545</code> / <code>TNS-12545</code></td>
 <td>D</td>
 <td>Host doesn't resolve</td>
+</tr>
+<tr>
+<td><code>ORA-16037</code></td>
+<td>G</td>
+<td>Managed recovery cancelled on purpose (expected after <code>APPLY-OFF</code>)</td>
 </tr>
 <tr>
 <td><code>ORA-16191</code></td>
@@ -1359,6 +1455,10 @@ function clean(t){
     var isDg=/^\s*DGMGRL>/.test(l); l=l.replace(PROMPT,''); if(isDg)l=l.replace(/\s+#\s.*$/,''); return l.replace(/\s+$/,'');
   }).join('\n');
 }
+document.querySelectorAll('.toc .tocbtns button').forEach(function(b){
+  b.addEventListener('click',function(){var o=b.dataset.toc==='open';
+    document.querySelectorAll('.toc ul.toc1 details').forEach(function(d){d.open=o});});
+});
 document.querySelectorAll('.code').forEach(function(box){
   var btn=box.querySelector('.copy'), code=box.querySelector('code');
   btn.addEventListener('click',function(){
